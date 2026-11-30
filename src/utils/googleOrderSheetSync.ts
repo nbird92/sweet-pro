@@ -716,6 +716,23 @@ export function resolveProduct(
 }
 
 /**
+ * Product name for a unitized (tote / bag) order row: the per-unit weight
+ * prefixes the code, exactly as the catalog's short form renders it
+ * ("{Net Weight}kg {Sugar}{C/B}{Color}" → "1000kg GC100"). Without it a tote
+ * row was stored as the bare "GC100" — the BULK product — so it showed and
+ * counted (forecast, sales) as bulk. Only a bare code is prefixed; a matched
+ * catalog name or one already carrying a weight is returned unchanged.
+ */
+export function unitizedProductName(name: string, netWeightPerUnitKg: number): string {
+  if (!name || !(netWeightPerUnitKg > 0)) return name;
+  const n = name.trim();
+  const totes = /^totes?\s*(\d+)$/i.exec(n);
+  const code = totes ? `GC${totes[1]}` : n;
+  if (!/^[A-Z]{2,6}\d+$/i.test(code)) return name;
+  return `${netWeightPerUnitKg}kg ${code.toUpperCase()}`;
+}
+
+/**
  * Per-tab defaults: expected QA productFormat (used to disambiguate when
  * multiple QA variants share a code) and the per-unit weight in kg
  * (Totes are 1000 kg each by user spec; everything else is bulk/loose).
@@ -840,9 +857,14 @@ export function parsedRowsToOrders(
       // packaged QA variant when the catalog has both.
       const bolPrefix = (r.bolNumber || '').trim().charAt(0).toUpperCase();
       let expectedFormat = defaults.expectedFormat;
-      if (bolPrefix === 'B') expectedFormat = 'Bulk';
-      else if (bolPrefix === 'P') expectedFormat = 'Bagged';
+      // A tote tab's rows are totes whatever the BOL prefix (Sherman's tote
+      // BOLs start with "B" too) — the prefix only steers bulk/bag tabs.
+      if (!(defaults.netWeightPerUnitKg > 0)) {
+        if (bolPrefix === 'B') expectedFormat = 'Bulk';
+        else if (bolPrefix === 'P') expectedFormat = 'Bagged';
+      }
       const productRefs = resolveProduct(r.productRaw, skus, qaProducts, expectedFormat);
+      const orderProductName = unitizedProductName(productRefs.productName, defaults.netWeightPerUnitKg);
       const carrierCanonical = resolveCarrier(r.carrierName, carriers);
 
       // Build line item.
@@ -865,7 +887,7 @@ export function parsedRowsToOrders(
 
       const lineItem: OrderLineItem = {
         id: `LI-IMPORT-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
-        productName: productRefs.productName,
+        productName: orderProductName,
         qty,
         contractNumber: r.contractNumber || '',
         netWeightPerUnit: defaults.netWeightPerUnitKg,
@@ -887,7 +909,7 @@ export function parsedRowsToOrders(
         id: `ORD-IMPORT-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
         bolNumber: r.bolNumber,
         customer: customerCanonical,
-        product: productRefs.productDisplayName || productRefs.productName,
+        product: productRefs.productDisplayName || orderProductName,
         po: r.poNumber,
         date: r.shipmentDate,
         shipmentDate: r.shipmentDate,
@@ -1627,13 +1649,19 @@ export function parsedRowsToOrdersConfigured(
       // (the GC45 / 20kg GC45 bug). The prefix takes precedence over the
       // tab-level hint when they disagree.
       const bolPrefix = (r.bolNumber || '').trim().charAt(0).toUpperCase();
-      let expectedFormat = tabFormat;
-      if (bolPrefix === 'B') expectedFormat = 'Bulk';
-      else if (bolPrefix === 'P') expectedFormat = 'Bagged';
       const netWeightPerUnitKg = explicit?.netWeightPerUnitKg ?? builtIn.netWeightPerUnitKg;
+      let expectedFormat = tabFormat;
+      // A tote tab's rows are totes whatever the BOL prefix (Sherman's tote
+      // BOLs start with "B" too) — the prefix only steers bulk/bag tabs.
+      if (!(netWeightPerUnitKg > 0)) {
+        if (bolPrefix === 'B') expectedFormat = 'Bulk';
+        else if (bolPrefix === 'P') expectedFormat = 'Bagged';
+      }
 
       const customerCanonical = resolveCustomer(r.customerName, customers);
       const productRefs = resolveProduct(r.productRaw, skus, qaProducts, expectedFormat);
+      // Tote rows carry the per-unit weight in the name ("1000kg GC100").
+      const orderProductName = unitizedProductName(productRefs.productName, netWeightPerUnitKg);
       const carrierCanonical = resolveCarrier(r.carrierName, carriers);
 
       // totalWeight is stored in MT (the app's display convention multiplies
@@ -1764,7 +1792,7 @@ export function parsedRowsToOrdersConfigured(
 
       const lineItem: OrderLineItem = {
         id: `LI-IMPORT-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
-        productName: productRefs.productName,
+        productName: orderProductName,
         qty,
         contractNumber: r.contractNumber || '',
         netWeightPerUnit: netWeightPerUnitKg,
@@ -1785,7 +1813,7 @@ export function parsedRowsToOrdersConfigured(
         id: `ORD-IMPORT-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
         bolNumber: r.bolNumber,
         customer: customerCanonical,
-        product: productRefs.productDisplayName || productRefs.productName,
+        product: productRefs.productDisplayName || orderProductName,
         po: r.poNumber,
         date: r.shipmentDate,
         shipmentDate: r.shipmentDate,
@@ -1981,8 +2009,9 @@ export function parsedRowsToInvoicesConfigured(
     const q = qaById.get(key); const s = skuById.get(key) || (q ? skuById.get(q.skuId) : undefined);
     return ((q as any)?.sugarType || (s as any)?.sugarType || '').toString().trim().toLowerCase();
   };
-  const sugarOfText = (t?: string): string => {
-    const v = (t || '').toLowerCase();
+  const sugarOfText = (raw?: string): string => {
+    const t = (raw || '').replace(/^\s*\d[\d,.]*\s*kg\s+/i, ''); // "1000kg GC100" → "GC100"
+    const v = t.toLowerCase();
     if (/\bmol/.test(v)) return 'molasses';
     if (/liquid/.test(v) || /^\s*l[a-z]?\d/i.test(t || '')) return 'liquid';
     if (/granulated/.test(v) || /^\s*g[a-z]?\d/i.test(t || '')) return 'granulated';

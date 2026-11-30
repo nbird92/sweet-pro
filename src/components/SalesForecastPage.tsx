@@ -1656,6 +1656,22 @@ export default function SalesForecastPage({
       if (!selectedFY) return { sales: 0, forecast: cf.annualForecast };
       let sales = 0;
       let forecast = 0;
+      if (timeFrame === 'Monthly') {
+        // Monthly view: the month's ENTIRE forecast (every week of it on a
+        // weekly forecast, past weeks included) — never a pro-rata share for
+        // the days or weeks left — beside the month's invoiced sales (month to
+        // date for the current month). Orders show in their own column.
+        const weekly = cf.viewMode === 'Weekly';
+        const count = weekly ? 52 : 12;
+        for (const line of cf.lines) {
+          for (let i = 0; i < count; i++) {
+            if ((weekly ? weekMonthIdx(i) : i) !== timeFrameMonth) continue;
+            forecast += line.entries.find((e) => e.periodIndex === i)?.value ?? 0;
+          }
+          sales += actualsMap.get(`${custKey(cf.customerName)}|${canonProduct(line.productName)}|${locCanon(line.location)}|${timeFrameMonth}`) ?? 0;
+        }
+        return { sales, forecast };
+      }
       for (const line of cf.lines) {
         const weekly = cf.viewMode === 'Weekly';
         const count = weekly ? 52 : 12;
@@ -1675,7 +1691,7 @@ export default function SalesForecastPage({
       }
       return { sales, forecast };
     },
-    [selectedFY, getCellValue, timeFrameMonths, weekMonthIdx]
+    [selectedFY, getCellValue, timeFrameMonths, weekMonthIdx, timeFrame, timeFrameMonth, actualsMap, custKey, canonProduct, locCanon]
   );
   const getAnnualWithActuals = useCallback(
     (cf: CustomerForecast): number => {
@@ -1741,6 +1757,16 @@ export default function SalesForecastPage({
     (cf: CustomerForecast): number => ordersOnHandByCustomer.get(custKey(cf.customerName)) ?? 0,
     [ordersOnHandByCustomer, custKey]
   );
+  /** The customer table's last column. Annual / Quarterly: Sales + the
+   *  forecast still to come. Monthly: the Forecast column holds the month's
+   *  whole forecast, so adding it to Sales would double-count — the column is
+   *  Sales + Orders there (what's sold or booked against that forecast). */
+  const getRowTotal = useCallback(
+    (cf: CustomerForecast): number => (timeFrame === 'Monthly'
+      ? getSalesAndForecast(cf).sales + ordersOnHandFor(cf)
+      : getAnnualWithActuals(cf)),
+    [timeFrame, getSalesAndForecast, ordersOnHandFor, getAnnualWithActuals]
+  );
 
   // ── Sorted & filtered customer forecasts ────────────────────────────────
   const sortedCustomerForecasts = useMemo(() => {
@@ -1773,7 +1799,7 @@ export default function SalesForecastPage({
           // Sort on the same derived label the cell renders, so the column can't
           // sort under one location while displaying another.
           case 'location': va = rowLocationLabel(a); vb = rowLocationLabel(b); break;
-          case 'annual': va = getAnnualWithActuals(a); vb = getAnnualWithActuals(b); break;
+          case 'annual': va = getRowTotal(a); vb = getRowTotal(b); break;
         }
         if (typeof va === 'number' && typeof vb === 'number') {
           return customerSort.dir === 'asc' ? va - vb : vb - va;
@@ -1783,7 +1809,7 @@ export default function SalesForecastPage({
       });
     }
     return list;
-  }, [mergedForecasts, customerSearch, customerSort, getAnnualWithActuals, rowLocations, rowLocationLabel, locationName]);
+  }, [mergedForecasts, customerSearch, customerSort, getRowTotal, rowLocations, rowLocationLabel, locationName]);
 
   // ── Sorted & filtered product forecasts ────────────────────────────────
   const sortedProductForecasts = useMemo(() => {
@@ -2427,9 +2453,9 @@ export default function SalesForecastPage({
               render: (cf) => getSalesAndForecast(cf).forecast.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
             },
             {
-              key: 'annual', label: `Sales + ${typeLabel} Total (MT)`, align: 'right', mono: true, bold: true,
-              sortValue: (cf) => getAnnualWithActuals(cf),
-              render: (cf) => getAnnualWithActuals(cf).toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
+              key: 'annual', label: timeFrame === 'Monthly' ? 'Sales + Orders (MT)' : `Sales + ${typeLabel} Total (MT)`, align: 'right', mono: true, bold: true,
+              sortValue: (cf) => getRowTotal(cf),
+              render: (cf) => getRowTotal(cf).toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
             },
             {
               key: 'delete', label: 'Actions', sortable: false, align: 'right',
@@ -2468,7 +2494,7 @@ export default function SalesForecastPage({
               sales: fmt(sales),
               orders: fmt(orders),
               forecast: fmt(forecast),
-              annual: fmt(sales + forecast),
+              annual: fmt(timeFrame === 'Monthly' ? sales + orders : sales + forecast),
             };
           })() : undefined}
           getRowKey={(cf) => cf.customerId}

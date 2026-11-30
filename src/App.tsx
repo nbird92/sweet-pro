@@ -164,8 +164,7 @@ import {
   type SheetImportConfig,
   type ConfiguredTab,
   type ColumnMap,
-  type ShipmentScheduleConfig,
-} from './utils/googleOrderSheetSync';
+  type ShipmentScheduleConfig, unitizedProductName } from './utils/googleOrderSheetSync';
 import {
   fileToUpload,
   extractPOs,
@@ -9703,6 +9702,38 @@ export default function App() {
       }
     }
     console.log(`[dates] corrected past-year dates on ${fixed.length} order(s): ${fixed.map(o => o.bolNumber || o.po).join(', ')}`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orders, user, lastSynced]);
+
+  // TOTE NAME REPAIR. Tote rows from the order sync (TOT tab, 1,000 kg per
+  // unit) were stored with the bare code ("GC100", no "1000kg"), so they read
+  // as the BULK product in the orders table and counted against the bulk
+  // forecast. A sync-imported line with a per-unit weight and a bare code (no
+  // catalog productKey) gets the weight prefix the sync now writes
+  // ("1000kg GC100"). Converges: a renamed line no longer qualifies.
+  useEffect(() => {
+    if (!user || !lastSynced || !orders.length) return;
+    const fixed: Order[] = [];
+    for (const o of orders) {
+      if (!(o.id || '').startsWith('ORD-IMPORT-')) continue;
+      let touched = false;
+      const lineItems = (o.lineItems || []).map(li => {
+        if (li.productKey) return li;
+        const name = unitizedProductName(li.productName, Number(li.netWeightPerUnit) || 0);
+        if (name === li.productName) return li;
+        touched = true;
+        return { ...li, productName: name };
+      });
+      if (!touched) continue;
+      const oldFirst = o.lineItems?.[0]?.productName;
+      const product = o.product && o.product === oldFirst ? lineItems[0].productName : o.product;
+      fixed.push({ ...o, lineItems, product });
+    }
+    if (!fixed.length) return;
+    const byId = new Map(fixed.map(o => [o.id, o] as const));
+    setOrders(prev => prev.map(o => byId.get(o.id) || o));
+    saveNow(COLLECTIONS.orders, fixed);
+    console.log(`[totes] added the per-unit weight to ${fixed.length} imported tote order(s): ${fixed.map(o => o.bolNumber || o.po).join(', ')}`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orders, user, lastSynced]);
 
