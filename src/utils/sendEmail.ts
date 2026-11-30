@@ -12,6 +12,7 @@
 // endpoint is open (development mode).
 
 import type { EmailDocumentType } from '../types';
+import { auth } from '../firebaseConfig';
 
 export interface SendEmailRequest {
   to: string[];
@@ -106,6 +107,40 @@ export async function sendEmail(req: SendEmailRequest): Promise<SendEmailRespons
       actualTo: body.actualTo,
       testMode: body.testMode,
     };
+  } catch (e: any) {
+    return { success: false, error: e?.message || 'Network error' };
+  }
+}
+
+/** Send FROM THE SIGNED-IN USER'S OWN GMAIL (/api/send-gmail, Workspace
+ *  domain-wide delegation with gmail.send) — the message lands in their Sent
+ *  folder and replies come back to them. The server always sends as the
+ *  verified sign-in, so `fromAddress` / test mode don't apply here.
+ *  `check: true` only confirms Gmail send access (no email is sent). */
+export async function sendGmail(req: Omit<SendEmailRequest, 'testMode' | 'testAddress' | 'fromAddress'> | { check: true }): Promise<SendEmailResponse & { from?: string }> {
+  const user = auth.currentUser;
+  if (!user) return { success: false, error: 'Sign in to send email.' };
+  try {
+    const idToken = await user.getIdToken();
+    let payload: Record<string, unknown>;
+    if ('check' in req) {
+      payload = { check: true };
+    } else {
+      payload = {
+        to: req.to, cc: req.cc, subject: req.subject, html: req.html,
+        attachmentBase64: req.attachment ? await blobToBase64(req.attachment) : undefined,
+        attachmentFilename: req.attachmentFilename,
+        fromName: req.fromName, replyTo: req.replyTo,
+      };
+    }
+    const res = await fetch('/api/send-gmail', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+      body: JSON.stringify(payload),
+    });
+    const body = await res.json().catch(() => ({} as any));
+    if (!res.ok || !body.success) return { success: false, error: body?.error || `HTTP ${res.status}` };
+    return { success: true, messageId: body.messageId, actualTo: body.actualTo, from: body.from };
   } catch (e: any) {
     return { success: false, error: e?.message || 'Network error' };
   }

@@ -7,7 +7,7 @@
 import { useEffect, useState } from 'react';
 import { Mail, X, FileText, Send } from 'lucide-react';
 import type { Customer } from '../types';
-import { sendEmail } from '../utils/sendEmail';
+import { sendEmail, sendGmail } from '../utils/sendEmail';
 
 export interface EmailPdfModalProps {
   title: string;                 // e.g. "Email Sales Contract"
@@ -18,6 +18,9 @@ export interface EmailPdfModalProps {
   defaultIntro: string[];
   senderName?: string;
   senderEmail?: string;
+  /** 'gmail' (default): sent from the signed-in user's own Gmail (Sent
+   *  folder, replies to them). 'resend': the shared Resend sender. */
+  via?: 'gmail' | 'resend';
   onClose: () => void;
   onSent?: (to: string[]) => void;
 }
@@ -25,7 +28,7 @@ export interface EmailPdfModalProps {
 const splitEmails = (v?: string) => (v || '').split(/[,;]+/).map(x => x.trim()).filter(Boolean);
 const uniq = (xs: string[]) => [...new Map(xs.map(x => [x.toLowerCase(), x])).values()];
 
-export default function EmailPdfModal({ title, customers, pdf, defaultSubject, defaultIntro, senderName, senderEmail, onClose, onSent }: EmailPdfModalProps) {
+export default function EmailPdfModal({ title, customers, pdf, defaultSubject, defaultIntro, senderName, senderEmail, via = 'gmail', onClose, onSent }: EmailPdfModalProps) {
   const [to, setTo] = useState('');
   const [cc, setCc] = useState('');
   const [subject, setSubject] = useState('');
@@ -61,7 +64,7 @@ export default function EmailPdfModal({ title, customers, pdf, defaultSubject, d
     setResult(null);
     try {
       const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      const res = await sendEmail({
+      const message = {
         to: toList,
         cc: splitEmails(cc),
         subject: subject || defaultSubject,
@@ -69,8 +72,10 @@ export default function EmailPdfModal({ title, customers, pdf, defaultSubject, d
         attachment: pdf.blob,
         attachmentFilename: pdf.filename,
         ...(senderName ? { fromName: senderName } : {}),
-        ...(senderEmail ? { replyTo: senderEmail } : {}),
-      });
+      };
+      const res = via === 'gmail'
+        ? await sendGmail(message)
+        : await sendEmail({ ...message, ...(senderEmail ? { replyTo: senderEmail } : {}) });
       if (res.success) {
         const sentTo = res.actualTo || toList;
         setResult({ ok: true, message: `Sent to ${sentTo.join(', ')}` });
@@ -97,6 +102,7 @@ export default function EmailPdfModal({ title, customers, pdf, defaultSubject, d
             <label className="text-[10px] uppercase font-bold opacity-60">From</label>
             <div className="w-full bg-[#F5F5F5] border border-[#141414]/30 p-2 text-sm text-[#141414]/70">
               {senderName || 'Sucro Canada'}{senderEmail ? ` <${senderEmail}>` : ''}
+              {via === 'gmail' && <span className="opacity-60"> · sent from your Gmail</span>}
             </div>
           </div>
           <div className="space-y-1">
