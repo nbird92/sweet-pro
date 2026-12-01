@@ -232,6 +232,9 @@ function coerceDocNumbers(doc: any): any {
   if (!doc || typeof doc !== 'object') return doc;
   setNum(doc, 'totalAmount');
   setNum(doc, 'confidence');
+  setNum(doc, 'demurrageHours');
+  setNum(doc, 'hourlyRate');
+  setNum(doc, 'netAmount');
   if (doc.amendment && typeof doc.amendment === 'object') {
     setNum(doc.amendment, 'newQuantityMt');
   }
@@ -313,7 +316,10 @@ const PO_SCHEMA = {
       enum: ['new_order', 'amendment', 'cancellation', 'appointment_request', 'demurrage', 'other'],
       description: "Classify the input: 'new_order' (a new purchase order), 'amendment' (changes an existing order's ship date or quantity), 'cancellation' (cancels an existing order), 'appointment_request' (the email's MAIN purpose is to request, propose, confirm or reschedule a pickup/delivery appointment TIME for an existing order — not a new PO, not a quantity/date amendment; still fill pickupTime, shipmentDate, bolNumber and amendsPoNumber), 'demurrage' (a freight carrier's invoice to Sucro for demurrage / detention / layover / wait-time / cancellation / accessorial charges — NOT a product order), or 'other' (unrelated mail).",
     },
-    carrierInvoiceNumber: { type: Type.STRING, description: "For a 'demurrage' carrier invoice: the carrier's INVOICE number (e.g. 532476B), taken from the 'Invoice #' field." },
+    carrierInvoiceNumber: { type: Type.STRING, description: "For a 'demurrage' carrier invoice: the carrier's INVOICE number (e.g. 532476B), taken from the 'Invoice #' field. Never a date." },
+    demurrageHours: numStr("For a 'demurrage' invoice or detention / wait-time slip: the BILLABLE hours charged, as a plain decimal string (e.g. \"3.5\" from 'Billable Detention Time: 3.5' or 'Bill 1hr' → \"1\"). Empty if not stated."),
+    hourlyRate: numStr("For a 'demurrage' invoice: the rate PER HOUR when printed (e.g. \"100.00\" from '3.5 X $100.00'). Empty if not stated."),
+    netAmount: numStr("For a 'demurrage' invoice: the subtotal BEFORE tax as a plain decimal string. Empty if not stated."),
     amendsPoNumber: { type: Type.STRING, description: 'For amendment/cancellation: the PO number of the EXISTING order being changed.' },
     amendment: {
       type: Type.OBJECT,
@@ -378,7 +384,13 @@ Document classification (set documentType):
 - 'new_order' — a new purchase order (usually an attached PO document).
 - 'amendment' — a request to CHANGE an existing order, e.g. "change the ship date on PO 12345 to Jun 25", "increase PO 12345 to 40 MT", "move delivery to next week". Set amendsPoNumber to the referenced existing PO number and fill the amendment object with only the fields that change. lineItems may be empty.
 - 'cancellation' — a request to cancel an existing order, e.g. "please cancel PO 12345". Set amendsPoNumber and amendment.cancel = true.
-- 'demurrage' — an INVOICE issued BY a freight carrier / logistics provider (e.g. Tandet, Denali Logistics) TO Sucro Can Sourcing for DEMURRAGE, DETENTION, LAYOVER, WAIT-TIME, STORAGE, CANCELLATION or other ACCESSORIAL charges on a shipment — NOT a product/sugar order. Recognize it by: a carrier company name at the TOP as the issuer, an "Invoice #" and "Invoice Date", "Bill To: Sucro Can Sourcing", charge lines like "Demurrage", "Layover Charge", "Detention", "Wait Time", "Cancellation Charge", "DELAY", and a "Total Due". These carry a customer PO # and/or a Sucro BOL # as reference numbers. For a demurrage invoice, extract: carrier = the issuing carrier company; carrierInvoiceNumber = the "Invoice #"; poNumber = the referenced customer "PO #"; bolNumber = the referenced "Bill of Lading #"; shipmentDate = the "Shipped" date (ISO); orderDate = the invoice date (ISO); totalAmount = the "Total Due" (incl. tax); currency; and put a short charge description (e.g. "Demurrage 10hr + Layover") in notes. Do NOT emit lineItems for a demurrage invoice; leave the order fields empty.
+- 'demurrage' — an INVOICE issued BY a freight carrier / logistics provider (e.g. Tandet, Denali Logistics) TO Sucro Can Sourcing for DEMURRAGE, DETENTION, LAYOVER, WAIT-TIME, STORAGE, CANCELLATION or other ACCESSORIAL charges on a shipment — NOT a product/sugar order. Recognize it by: a carrier company name at the TOP as the issuer, an "Invoice #" and "Invoice Date", "Bill To: Sucro Can Sourcing", charge lines like "Demurrage", "Layover Charge", "Detention", "Wait Time", "Cancellation Charge", "DELAY", and a "Total Due". These carry a customer PO # and/or a Sucro BOL # as reference numbers. For a demurrage invoice, extract: carrier = the issuing carrier company; carrierInvoiceNumber = the "Invoice #"; poNumber = the referenced customer "PO #"; bolNumber = the referenced "Bill of Lading #"; shipmentDate = the "Shipped" date (ISO); orderDate = the invoice date (ISO); totalAmount = the "Total Due" (incl. tax); netAmount = the subtotal before tax; demurrageHours = the billable hours; hourlyRate = the rate per hour when printed; currency; and put a short charge description (e.g. "Demurrage 10hr + Layover") in notes. Do NOT emit lineItems for a demurrage invoice; leave the order fields empty.
+  Demurrage reference rules (these fields were often mixed up):
+  · poNumber is the CUSTOMER's purchase-order number (the receiver's PO on Sucro's order). It is NEVER the carrier's own invoice, load, trip, pro, order or reference number, and never a date. If only the carrier's numbers appear, leave poNumber empty.
+  · bolNumber is SUCRO's bill-of-lading number, which always starts with letters (e.g. B600491, L501099, L5001043, T700191, JVBK50281). Never put a PO, the carrier's pro / BOL number or any all-digit number there.
+  · carrierInvoiceNumber is never a date and never the PO.
+  · Dates: copy the year exactly as printed. A demurrage invoice is dated within days or weeks of the shipment, a few months before today at most — never years away. If a date has no year, use the current year.
+  · totalAmount is DOLLARS only — never hours. A detention / wait-time slip that lists only time (e.g. "Billable Detention Time: 3.5", "Bill 1hr") and no dollar total: leave totalAmount empty and give the hours in demurrageHours.
 - 'other' — anything unrelated (newsletters, replies with no order content, signatures). Leave the order fields empty.
 
 INTERNAL emails are NOT new orders:

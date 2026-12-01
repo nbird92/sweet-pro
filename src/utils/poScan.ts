@@ -56,6 +56,10 @@ export interface ExtractedPO {
   lineItems: ExtractedLineItem[];
   /** For a 'demurrage' carrier invoice: the carrier's own invoice number. */
   carrierInvoiceNumber?: string;
+  /** Demurrage: billable hours, the hourly rate printed, and the pre-tax subtotal. */
+  demurrageHours?: number;
+  hourlyRate?: number;
+  netAmount?: number;
   /** Classification of the email/document. Absent => treat as a new order.
    *  'demurrage' = a carrier's demurrage/wait-time/accessorial invoice to Sucro. */
   documentType?: 'new_order' | 'amendment' | 'cancellation' | 'appointment_request' | 'demurrage' | 'other';

@@ -39,6 +39,7 @@ import {
   ShoppingCart,
   LogOut,
   Clock,
+  FileSpreadsheet,
   Eye,
   EyeOff,
   Search,
@@ -90,7 +91,7 @@ const ReturnOrdersPage = lazy(() => import('./components/ReturnOrdersPage'));
 import DataTable, { RowAction, ColumnOrderContext, type ColumnOrderStore, ColumnVisibilityContext, type ColumnVisibilityStore } from './components/DataTable';
 import DetailModal, { DetailRow, DetailField } from './components/DetailModal';
 import CustomerSummaryModal from './components/CustomerSummaryModal';
-import { CommodityConfig, INITIAL_SKUS, INITIAL_EMAIL_SETTINGS, EmailLog, EmailSettings, ReturnOrder, CustomerGroup, SKU, Customer, SupplyChainComponent, FreightRate, Contract, ContractLine, Shipment, Carrier, Location, Transfer, TransferLeg, Invoice, DemurrageInvoice, ProductGroup, Order, OrderLineItem, Conference, Person, QAProduct, QADocument, FuelSurcharge, Vendor, ChepPalletMovement, SalesLead, SalesLeadFollowUp, QATemplate, SampleRequest, SampleRequestFollowUp, SugarType, LotCode, FiscalYear, CustomerForecast, SavedQuote, PackagingFormat, NamingFormula, ShipToLocation, ShippingTerm, PoImportLogEntry, PoAmendment, PoPendingImport, InboxFeedItem, InboxTriage, TollingFee, MONTH_TERMINALS } from './types';
+import { CommodityConfig, INITIAL_SKUS, INITIAL_EMAIL_SETTINGS, EmailLog, EmailSettings, ReturnOrder, CustomerGroup, SKU, Customer, SupplyChainComponent, FreightRate, Contract, ContractLine, Shipment, Carrier, CarrierCharge, Location, Transfer, TransferLeg, Invoice, DemurrageInvoice, ProductGroup, Order, OrderLineItem, Conference, Person, QAProduct, QADocument, FuelSurcharge, Vendor, ChepPalletMovement, SalesLead, SalesLeadFollowUp, QATemplate, SampleRequest, SampleRequestFollowUp, SugarType, LotCode, FiscalYear, CustomerForecast, SavedQuote, PackagingFormat, NamingFormula, ShipToLocation, ShippingTerm, PoImportLogEntry, PoAmendment, PoPendingImport, InboxFeedItem, InboxTriage, TollingFee, MONTH_TERMINALS } from './types';
 const ConferencesPage = lazy(() => import('./components/ConferencesPage'));
 const PeoplePage = lazy(() => import('./components/PeoplePage'));
 const QualityAssurancePage = lazy(() => import('./components/QualityAssurancePage'));
@@ -117,6 +118,8 @@ import SavedQuoteBreakdown from './components/SavedQuoteBreakdown';
 import ContractToolsModal, { type ContractToolMode } from './components/ContractToolsModal';
 import { ColumnsMenu, makeColumnLayout } from './components/ColumnsMenu';
 import type { SheetSpec } from './utils/exportExcel';
+import { exportSheetsToExcel } from './utils/exportExcel';
+import { normalizeDemurrage, priceDemurrage, indexDemurrageSources, DEMURRAGE_CLEANUP_V, type DemurrageContext } from './utils/demurrage';
 import { syncShipmentScheduleSheet, parseCSV, type SyncResult as SheetSyncResult } from './utils/googleSheetsSync';
 import SalesForecastSummary, { computeSalesForecastSummary, salesForecastExportRows } from './components/SalesForecastSummary';
 import { itasNamesOf, itasNamesLabel, splitItasNames, withItasNames } from './utils/customerItas';
@@ -1878,7 +1881,9 @@ export default function App() {
   // (or invoice) referenced by the invoice's PO or Sucro BOL. Re-scanning an
   // invoice whose number already exists edits that row in place (same id) rather
   // than creating a duplicate.
-  const buildDemurrageFromExtraction = (po: ExtractedPO): DemurrageInvoice => {
+  const buildDemurrageFromExtraction = (po: ExtractedPO): DemurrageInvoice =>
+    normalizeDemurrage(buildDemurrageDraft(po), demurrageContext(new Date().toISOString().slice(0, 10)));
+  const buildDemurrageDraft = (po: ExtractedPO): DemurrageInvoice => {
     const invNo = (po.carrierInvoiceNumber || '').trim();
     const refPo = (po.poNumber || '').trim();
     const refBol = (po.bolNumber || '').trim().toUpperCase();
@@ -1914,6 +1919,9 @@ export default function App() {
       invoiceDate: po.orderDate || existing?.invoiceDate || undefined,
       sourceFile: po.sourceFile || existing?.sourceFile,
       createdAt: existing?.createdAt || new Date().toISOString(),
+      ...(typeof po.netAmount === 'number' ? { netAmount: po.netAmount } : (existing?.netAmount !== undefined ? { netAmount: existing.netAmount } : {})),
+      ...(typeof po.demurrageHours === 'number' ? { hours: po.demurrageHours } : (existing?.hours !== undefined ? { hours: existing.hours } : {})),
+      ...(typeof po.hourlyRate === 'number' ? { hourlyRate: po.hourlyRate } : {}),
     };
   };
 
@@ -3373,7 +3381,7 @@ export default function App() {
               || (refBol ? arr.find(x => (x.bolNumber || '').trim().toUpperCase() === refBol) : undefined);
             const matched = findMatch(orders as any) || findMatch(invoices as any);
             const carrierRec = resolveCarrierRecord(po.carrier, po.carrierDomain);
-            const dem: DemurrageInvoice = {
+            const demRaw: DemurrageInvoice = {
               id: `DEM-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
               carrier: carrierRec?.name || '',
               invoiceNumber: invNo,
@@ -3390,8 +3398,14 @@ export default function App() {
               sourceEmailId: item?.sourceEmailId,
               sourceFile: item?.sourceFile,
               createdAt: nowIso,
+              ...(typeof po.netAmount === 'number' ? { netAmount: po.netAmount } : {}),
+              ...(typeof po.demurrageHours === 'number' ? { hours: po.demurrageHours } : {}),
+              ...(typeof po.hourlyRate === 'number' ? { hourlyRate: po.hourlyRate } : {}),
             };
-            const invKey = invNo.toLowerCase();
+            // Shared clean-up: wrong-year dates, PO/BOL mix-ups, hours vs dollars,
+            // customer/location/date from the referenced order, invoice or schedule row.
+            const dem = normalizeDemurrage(demRaw, demurrageContext(String(item?.receivedAt || nowIso).slice(0, 10)));
+            const invKey = (dem.invoiceNumber || '').toLowerCase();
             // Primary dedup: the carrier invoice number. Fallback (when the scan
             // couldn't read a number — e.g. a cover-note body extraction, an
             // unreadable scanned PDF, or a notice with no formal invoice #): the
@@ -9736,6 +9750,40 @@ export default function App() {
     console.log(`[totes] added the per-unit weight to ${fixed.length} imported tote order(s): ${fixed.map(o => o.bolNumber || o.po).join(', ')}`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orders, user, lastSynced]);
+
+  // Demurrage clean-up context: PO / BOL lookups over orders, invoices and the
+  // shipment schedule (indexed once per data change, not per invoice).
+  const demurrageIndexes = useMemo(() => ({
+    orders: indexDemurrageSources(orders.map(o => ({ po: o.po, bolNumber: o.bolNumber, customer: o.customer, location: o.location, shipmentDate: o.shipmentDate, date: o.date }))),
+    invoices: indexDemurrageSources(invoices.map(i => ({ po: i.po, bolNumber: i.bolNumber, customer: i.customer, location: i.location, shipmentDate: i.shipmentDate, date: i.date }))),
+    shipments: indexDemurrageSources([...hamiltonShipments, ...vancouverShipments].map(sh => ({ po: sh.po, bolNumber: sh.bol, customer: sh.customer, location: sh.location, date: sh.date }))),
+  }), [orders, invoices, hamiltonShipments, vancouverShipments]);
+  const demurrageContext = (refDate: string): DemurrageContext => ({ ...demurrageIndexes, carriers, refDate });
+
+  // DEMURRAGE CLEAN-UP of stored rows (src/utils/demurrage.ts): each row not yet
+  // cleaned gets the same fixes as new imports — wrong-year dates, the carrier's
+  // invoice # / a date / a PO in the PO or BOL field, hours read as dollars,
+  // blank customer / location / shipment date filled from the referenced order,
+  // invoice or schedule row — and is stamped so it's never re-cleaned (manual
+  // edits stand). Already-cleaned $0 rows with hours are priced once the
+  // carrier's hourly charge exists. Converges: a fixed row no longer qualifies.
+  useEffect(() => {
+    if (!user || !lastSynced || !demurrageInvoices.length) return;
+    const today = new Date().toISOString().slice(0, 10);
+    const fixed: DemurrageInvoice[] = [];
+    for (const d of demurrageInvoices) {
+      const next = (d.cleanupV || 0) < DEMURRAGE_CLEANUP_V
+        ? normalizeDemurrage(d, demurrageContext((d.createdAt || '').slice(0, 10) || today))
+        : priceDemurrage(d, carriers);
+      if (next !== d && JSON.stringify(next) !== JSON.stringify(d)) fixed.push(next);
+    }
+    if (!fixed.length) return;
+    const byId = new Map(fixed.map(x => [x.id, x] as const));
+    setDemurrageInvoices(prev => prev.map(x => byId.get(x.id) || x));
+    saveNow(COLLECTIONS.demurrageInvoices, fixed);
+    console.log(`[demurrage] cleaned ${fixed.length} demurrage invoice(s)`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [demurrageInvoices, demurrageIndexes, carriers, user, lastSynced]);
 
   // Auto-fill missing shipment fields from matching orders by BOL number
   const shipmentAutoFillRan = useRef(false);
@@ -17662,7 +17710,11 @@ export default function App() {
                     </div>
                     <div><label className={labelCls}>Shipment Date</label><input type="date" className={fieldCls} value={d.shipmentDate || ''} onChange={e => set({ shipmentDate: e.target.value })} /></div>
                     <div><label className={labelCls}>Invoice Date</label><input type="date" className={fieldCls} value={d.invoiceDate || ''} onChange={e => set({ invoiceDate: e.target.value })} /></div>
-                    <div><label className={labelCls}>Amount</label><input type="number" step="0.01" className={fieldCls} value={d.amount || ''} onChange={e => set({ amount: parseFloat(e.target.value) || 0 })} /></div>
+                    <div><label className={labelCls}>Amount</label><input type="number" step="0.01" className={fieldCls} value={d.amount || ''} onChange={e => set({ amount: parseFloat(e.target.value) || 0, amountBasis: undefined })} />
+                      {d.amountBasis && <div className="text-[9px] text-amber-700 mt-1" title="Typing an amount replaces the calculation">Calculated: {d.amountBasis}</div>}
+                    </div>
+                    <div><label className={labelCls}>Hours</label><input type="number" step="0.25" min="0" className={fieldCls} value={d.hours ?? ''} onChange={e => set({ hours: e.target.value === '' ? undefined : (parseFloat(e.target.value) || 0) })} placeholder="Billable hours" /></div>
+                    <div><label className={labelCls}>Net Amount (pre-tax)</label><input type="number" step="0.01" className={fieldCls} value={d.netAmount ?? ''} onChange={e => set({ netAmount: e.target.value === '' ? undefined : (parseFloat(e.target.value) || 0) })} /></div>
                     <div><label className={labelCls}>Currency</label>
                       <select className={fieldCls} value={d.currency || 'CAD'} onChange={e => set({ currency: e.target.value })}>
                         <option value="CAD">CAD</option><option value="USD">USD</option>
@@ -17684,7 +17736,7 @@ export default function App() {
                     ) : <span />}
                     <div className="flex gap-2">
                       <button onClick={() => closeDemurrageDraft()} className="px-4 py-2 border border-[#141414] text-xs font-bold uppercase tracking-widest hover:bg-gray-100 transition-colors">{demurrageScanQueue.length ? 'Skip' : 'Cancel'}</button>
-                      <button onClick={() => { const saved = { ...d, currency: normalizeCurrencyCode(d.currency) }; setDemurrageInvoices(prev => exists ? prev.map(x => x.id === saved.id ? saved : x) : [...prev, saved]); closeDemurrageDraft(); }}
+                      <button onClick={() => { const saved = priceDemurrage({ ...d, currency: normalizeCurrencyCode(d.currency), cleanupV: DEMURRAGE_CLEANUP_V }, carriers); setDemurrageInvoices(prev => exists ? prev.map(x => x.id === saved.id ? saved : x) : [...prev, saved]); closeDemurrageDraft(); }}
                         className="px-4 py-2 bg-[#141414] text-[#E4E3E0] text-xs font-bold uppercase tracking-widest hover:bg-[#2a2a2a] transition-colors flex items-center gap-1"><Save size={12} /> Save</button>
                     </div>
                   </div>
@@ -17814,6 +17866,17 @@ export default function App() {
               },
               { key: 'contactEmail', label: 'Contact Email' },
               { key: 'contactPhone', label: 'Contact Phone' },
+              {
+                key: 'charges', label: 'Carrier Charges',
+                sortValue: (c) => (c.charges || []).length,
+                render: (c) => (c.charges || []).length
+                  ? <span className="flex flex-wrap gap-1">{(c.charges || []).map(ch => (
+                      <span key={ch.id} className="text-[10px] px-1.5 py-0.5 bg-[#F5F5F5] border border-[#141414]/15 whitespace-nowrap">
+                        {ch.name || 'Charge'}: ${fmtN(Number(ch.amount) || 0, 2)}{ch.basis === 'Per hour' ? '/hr' : ''}
+                      </span>
+                    ))}</span>
+                  : '—',
+              },
             ]}
             rows={carriers}
             getRowKey={(c) => c.id}
@@ -17984,6 +18047,33 @@ export default function App() {
             const fmtAmt = (d: DemurrageInvoice) => d.amount
               ? `${normalizeCurrencyCode(d.currency) ? normalizeCurrencyCode(d.currency) + ' ' : ''}${d.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
               : '—';
+            const exportDemurrage = async () => {
+              const rows = [...filteredDem]
+                .sort((a, b) => (b.shipmentDate || b.invoiceDate || '').localeCompare(a.shipmentDate || a.invoiceDate || ''))
+                .map(d => ({
+                  carrier: d.carrier || '', invoiceNumber: d.invoiceNumber || '', invoiceDate: d.invoiceDate || '',
+                  po: d.po || '', bolNumber: d.bolNumber || '', customer: d.customer || '', location: d.location || '',
+                  shipmentDate: d.shipmentDate || '', description: d.description || '',
+                  hours: d.hours ?? '', hourlyRate: d.hourlyRate ?? '', netAmount: d.netAmount ?? '', amount: d.amount || 0,
+                  currency: normalizeCurrencyCode(d.currency) || '', amountBasis: d.amountBasis || '',
+                  status: d.status || 'New', notes: d.notes || '', sourceFile: d.sourceFile || '',
+                }));
+              await exportSheetsToExcel([{
+                sheetName: 'Demurrage',
+                title: 'Demurrage Invoices',
+                subtitle: `${rows.length} invoice${rows.length === 1 ? '' : 's'} · ${demurrageLocFilter === 'all' ? 'All locations' : demurrageLocFilter} · exported ${new Date().toLocaleDateString()}`,
+                columns: [
+                  { header: 'Carrier', key: 'carrier' }, { header: 'Invoice #', key: 'invoiceNumber' }, { header: 'Invoice Date', key: 'invoiceDate' },
+                  { header: 'PO #', key: 'po' }, { header: 'BOL #', key: 'bolNumber' }, { header: 'Customer', key: 'customer' },
+                  { header: 'Location', key: 'location' }, { header: 'Shipment Date', key: 'shipmentDate' }, { header: 'Description', key: 'description', width: 40 },
+                  { header: 'Hours', key: 'hours', format: 'number' }, { header: 'Hourly Rate', key: 'hourlyRate', format: 'currency' },
+                  { header: 'Net Amount', key: 'netAmount', format: 'currency' }, { header: 'Amount', key: 'amount', format: 'currency' },
+                  { header: 'Currency', key: 'currency' }, { header: 'Amount Calculated From', key: 'amountBasis', width: 34 },
+                  { header: 'Status', key: 'status' }, { header: 'Notes', key: 'notes', width: 30 }, { header: 'Source File', key: 'sourceFile', width: 30 },
+                ],
+                rows,
+              }], 'Demurrage');
+            };
             return (
               <div>
                 <div className="flex items-center justify-between gap-3 mb-2 flex-wrap">
@@ -18009,6 +18099,14 @@ export default function App() {
                       onChange={(e) => { const fs = Array.from(e.target.files || []) as File[]; e.target.value = ''; if (fs.length) runDemurrageScan(fs); }}
                     />
                     <button
+                      onClick={() => { exportDemurrage().catch(err => setDemurrageScanError(`Export failed: ${err?.message || err}`)); }}
+                      disabled={filteredDem.length === 0}
+                      title="Export the demurrage invoices shown (current location filter) to Excel"
+                      className="flex items-center gap-1.5 px-3 py-1.5 border border-[#141414] bg-white text-[#141414] text-[10px] font-bold uppercase tracking-widest hover:bg-gray-100 transition-colors disabled:opacity-50"
+                    >
+                      <FileSpreadsheet size={12} /> Export Excel
+                    </button>
+                    <button
                       onClick={() => { setDemurrageScanError(null); demurrageFileInputRef.current?.click(); }}
                       disabled={demurrageScanning}
                       title="Read demurrage invoice file(s) with AI and open each for review"
@@ -18029,7 +18127,14 @@ export default function App() {
                     { key: 'bolNumber', label: 'BOL #', mono: true, render: (d) => d.bolNumber || '—' },
                     { key: 'customer', label: 'Customer', render: (d) => d.customer || '—' },
                     { key: 'shipmentDate', label: 'Shipment Date', render: (d) => d.shipmentDate || '—' },
-                    { key: 'amount', label: 'Amount', align: 'right', mono: true, sortValue: (d) => d.amount || 0, render: (d) => fmtAmt(d) },
+                    { key: 'invoiceDate', label: 'Invoice Date', render: (d) => d.invoiceDate || '—' },
+                    { key: 'hours', label: 'Hours', align: 'right', mono: true, sortValue: (d) => d.hours || 0, render: (d) => (d.hours ? fmtN(d.hours, 2) : '—') },
+                    {
+                      key: 'amount', label: 'Amount', align: 'right', mono: true, sortValue: (d) => d.amount || 0,
+                      render: (d) => d.amountBasis
+                        ? <span title={`Calculated: ${d.amountBasis}`}>{fmtAmt(d)} <span className="text-[8px] font-bold uppercase text-amber-700">calc</span></span>
+                        : fmtAmt(d),
+                    },
                     { key: 'description', label: 'Description', render: (d) => <span className="truncate block max-w-[220px]" title={d.description || ''}>{d.description || '—'}</span> },
                     { key: 'location', label: 'Location', render: (d) => d.location || '—' },
                     { key: 'status', label: 'Status', render: (d) => d.status || 'New' },
@@ -22249,6 +22354,37 @@ export default function App() {
                       className="w-full bg-white border border-[#141414] p-2 text-sm focus:outline-none focus:ring-2 focus:ring-[#141414]" />
                   </div>
                 </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] uppercase font-bold opacity-60">Carrier Charges <span className="opacity-50 normal-case font-normal">· e.g. Detention $100 per hour, Cancellation $350 flat — a per-hour demurrage/detention charge prices hours-only demurrage slips</span></label>
+                  {(() => {
+                    const charges: CarrierCharge[] = editingCarrier.charges || [];
+                    const commit = (list: CarrierCharge[]) => setEditingCarrier({ ...editingCarrier, charges: list });
+                    const patch = (i: number, p: Partial<CarrierCharge>) => commit(charges.map((ch, j) => (j === i ? { ...ch, ...p } : ch)));
+                    return (
+                      <>
+                        {charges.map((ch, i) => (
+                          <div key={ch.id} className="flex gap-2 mb-1">
+                            <input type="text" value={ch.name} placeholder="Charge name (e.g. Detention)"
+                              onChange={(e) => patch(i, { name: e.target.value })}
+                              className="flex-1 min-w-0 bg-white border border-[#141414] p-2 text-sm focus:outline-none focus:ring-2 focus:ring-[#141414]" />
+                            <input type="number" step="0.01" min="0" value={ch.amount || ''} placeholder="$"
+                              onChange={(e) => patch(i, { amount: parseFloat(e.target.value) || 0 })}
+                              className="w-24 bg-white border border-[#141414] p-2 text-sm text-right focus:outline-none focus:ring-2 focus:ring-[#141414]" />
+                            <select value={ch.basis || 'Flat'} onChange={(e) => patch(i, { basis: e.target.value as CarrierCharge['basis'] })}
+                              className="w-28 bg-white border border-[#141414] p-2 text-sm focus:outline-none focus:ring-2 focus:ring-[#141414]">
+                              <option value="Flat">Flat</option>
+                              <option value="Per hour">Per hour</option>
+                            </select>
+                            <button type="button" onClick={() => commit(charges.filter((_, j) => j !== i))} title="Remove charge"
+                              className="px-2 border border-[#141414] hover:bg-red-500 hover:text-white transition-colors"><Trash2 size={14} /></button>
+                          </div>
+                        ))}
+                        <button type="button" onClick={() => commit([...charges, { id: `CHG-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, name: '', amount: 0, basis: 'Flat' }])}
+                          className="text-[10px] font-bold uppercase text-emerald-700 hover:underline flex items-center gap-1"><Plus size={10} /> Add charge</button>
+                      </>
+                    );
+                  })()}
+                </div>
                 <div className="flex gap-4 pt-4 border-t border-[#141414]/10">
                   {/* Delete lives in the modal (standard pattern) — only for
                       existing carriers, never in add mode. */}
@@ -22270,15 +22406,18 @@ export default function App() {
                   <button
                     onClick={() => {
                       if (!editingCarrier.name) { alert('Please enter a carrier name'); return; }
+                      const cleanCharges = (editingCarrier.charges || []).map(ch => ({ ...ch, name: (ch.name || '').trim() })).filter(ch => ch.name || Number(ch.amount) > 0);
+                      if (cleanCharges.some(ch => !ch.name)) { alert('Give each carrier charge a name'); return; }
+                      const toSave: Carrier = { ...editingCarrier, charges: cleanCharges };
                       if (isAddingCarrier) {
                         const newCarrier: Carrier = {
-                          ...editingCarrier,
+                          ...toSave,
                           id: `CARRIER-${Date.now()}`,
-                          carrierNumber: editingCarrier.carrierNumber || `CAR-${Date.now().toString().slice(-4)}`,
+                          carrierNumber: toSave.carrierNumber || `CAR-${Date.now().toString().slice(-4)}`,
                         };
                         setCarriers(prev => [...prev, newCarrier]);
                       } else {
-                        setCarriers(prev => prev.map(c => c.id === editingCarrier.id ? editingCarrier : c));
+                        setCarriers(prev => prev.map(c => c.id === toSave.id ? toSave : c));
                       }
                       setIsAddingCarrier(false);
                       setEditingCarrier(null);

@@ -517,6 +517,17 @@ export interface Carrier {
   contactPhone?: string;
   notes?: string;
   defaultLocationCode?: string;
+  /** Named charges this carrier bills (e.g. "Detention" $100 per hour,
+   *  "Cancellation" $350 flat). A "Per hour" demurrage/detention charge prices
+   *  demurrage slips that only list the billable hours. */
+  charges?: CarrierCharge[];
+}
+
+export interface CarrierCharge {
+  id: string;
+  name: string;
+  amount: number;
+  basis?: 'Flat' | 'Per hour';
 }
 
 export interface TransferLeg {
@@ -609,6 +620,10 @@ export interface DemurrageInvoice {
   shipmentDate?: string;    // The "Shipped" date on the invoice (ISO)
   amount: number;           // Total due (incl. tax) in the invoice currency
   netAmount?: number;       // Net (pre-tax) amount
+  hours?: number;           // Billable demurrage / detention hours
+  hourlyRate?: number;      // Hourly rate printed on the invoice, when stated
+  amountBasis?: string;     // Set when the amount was CALCULATED from hours × rate (e.g. "2.5 h × $100.00/h (Detention)")
+  cleanupV?: number;        // Demurrage clean-up version applied (src/utils/demurrage.ts) — stored rows are cleaned once
   currency?: string;        // CAD / USD
   description?: string;     // Charge description (Demurrage, Layover, Cancellation, …)
   location?: string;        // Origin location (from the shipper), e.g. Hamilton
