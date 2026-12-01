@@ -3675,7 +3675,10 @@ export default function App() {
         setOrders(prev => prev.map(o => orderPatch.has(o.id) ? { ...o, ...orderPatch.get(o.id)! } : o));
       }
       if (built.length) addOrdersUnique(built);
-      if (newDemurrage.length) setDemurrageInvoices(prev => [...prev, ...newDemurrage]);
+      if (newDemurrage.length) {
+        setDemurrageInvoices(prev => [...prev, ...newDemurrage]);
+        saveNow(COLLECTIONS.demurrageInvoices, newDemurrage);
+      }
       if (invoicePatch.size) setInvoices(prev => prev.map(i => invoicePatch.has(i.id) ? { ...i, ...invoicePatch.get(i.id)! } : i));
       if (custPatch.size) setCustomers(prev => prev.map(c => custPatch.has(c.id) ? { ...c, ...custPatch.get(c.id)! } : c));
       // File carrier-confirmed appointments into the schedule (Hamilton/Vancouver).
@@ -17729,14 +17732,29 @@ export default function App() {
                   </div>
                   <div className="flex justify-between items-center px-5 py-3 border-t border-gray-200 bg-gray-50">
                     {exists ? (
-                      <button onClick={() => { recordUserDeletes(COLLECTIONS.demurrageInvoices, [d.id]); setDemurrageInvoices(prev => prev.filter(x => x.id !== d.id)); closeDemurrageDraft(); }}
+                      <button onClick={() => {
+                        recordUserDeletes(COLLECTIONS.demurrageInvoices, [d.id]);
+                        setDemurrageInvoices(prev => prev.filter(x => x.id !== d.id));
+                        restSyncCollection(COLLECTIONS.demurrageInvoices, [], [d.id])
+                          .then(res => { if (!res.ok) console.warn('[delete demurrage] server delete not confirmed yet; autosave will retry:', res.firstError); })
+                          .catch(e => console.warn('[delete demurrage] server delete failed; autosave will retry:', e));
+                        closeDemurrageDraft();
+                      }}
                         className="px-3 py-2 border border-red-400 text-red-600 text-[10px] font-bold uppercase flex items-center gap-1.5 hover:bg-red-500 hover:text-white transition-colors">
                         <Trash2 size={12} /> Delete
                       </button>
                     ) : <span />}
                     <div className="flex gap-2">
                       <button onClick={() => closeDemurrageDraft()} className="px-4 py-2 border border-[#141414] text-xs font-bold uppercase tracking-widest hover:bg-gray-100 transition-colors">{demurrageScanQueue.length ? 'Skip' : 'Cancel'}</button>
-                      <button onClick={() => { const saved = priceDemurrage({ ...d, currency: normalizeCurrencyCode(d.currency), cleanupV: DEMURRAGE_CLEANUP_V }, carriers); setDemurrageInvoices(prev => exists ? prev.map(x => x.id === saved.id ? saved : x) : [...prev, saved]); closeDemurrageDraft(); }}
+                      <button onClick={() => {
+                        const saved = priceDemurrage({ ...d, currency: normalizeCurrencyCode(d.currency), cleanupV: DEMURRAGE_CLEANUP_V }, carriers);
+                        setDemurrageInvoices(prev => exists ? prev.map(x => x.id === saved.id ? saved : x) : [...prev, saved]);
+                        // Durable at click: straight to the server (REST), so the periodic
+                        // reload can't put the old copy back over the edit before the
+                        // background autosave runs. The autosave stays as the retry.
+                        saveNow(COLLECTIONS.demurrageInvoices, [saved]);
+                        closeDemurrageDraft();
+                      }}
                         className="px-4 py-2 bg-[#141414] text-[#E4E3E0] text-xs font-bold uppercase tracking-widest hover:bg-[#2a2a2a] transition-colors flex items-center gap-1"><Save size={12} /> Save</button>
                     </div>
                   </div>
@@ -22416,8 +22434,11 @@ export default function App() {
                           carrierNumber: toSave.carrierNumber || `CAR-${Date.now().toString().slice(-4)}`,
                         };
                         setCarriers(prev => [...prev, newCarrier]);
+                        saveNow(COLLECTIONS.carriers, [newCarrier]);
                       } else {
                         setCarriers(prev => prev.map(c => c.id === toSave.id ? toSave : c));
+                        // Durable at click (REST), like demurrage — charges and contacts stick.
+                        saveNow(COLLECTIONS.carriers, [toSave]);
                       }
                       setIsAddingCarrier(false);
                       setEditingCarrier(null);
