@@ -1514,8 +1514,6 @@ export default function ReportsPage({
     const yr = String(reportYear);
     const onOrder = (o: Order) => (o.status === 'Open' || o.status === 'Confirmed')
       && (!(o.shipmentDate || o.date) || (o.shipmentDate || o.date || '').startsWith(yr));
-    // Contracts whose term overlaps the report year (blank dates = open-ended).
-    const inYear = (ct: Contract) => (!ct.startDate || ct.startDate.slice(0, 4) <= yr) && (!ct.endDate || ct.endDate.slice(0, 4) >= yr);
 
     // ONE pass over orders: bucket on-order indices per customer key (raw +
     // resolved, deduped on read) and MT per contract number, instead of
@@ -1558,7 +1556,9 @@ export default function ReportsPage({
       let onOrderMt = 0;
       orderIdx.forEach(i => { onOrderMt += ordMt(orders[i]); });
 
-      const custContracts = contracts.filter(ct => ct.active !== false && inYear(ct)
+      // EVERY active contract (Contracts page Active flag), whatever its dates —
+      // the report year scopes sales and orders, never which contracts show.
+      const custContracts = contracts.filter(ct => ct.active !== false
         && ((num && norm(ct.customerNumber) === num) || names.has(norm(ct.customerName))));
       const contractRows = custContracts.map(ct => {
         const cn = norm(ct.contractNumber);
