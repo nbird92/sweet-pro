@@ -9754,6 +9754,42 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orders, user, lastSynced]);
 
+  // INVOICE PRODUCT REPAIR. The invoice sync copied a linked order's line items
+  // whenever the SUGAR TYPE matched, so a sheet-imported invoice recorded as
+  // "GC45" (its product field, what the Excel export shows) could carry the
+  // order's bulk GC100 line (what the invoice table shows). The sheet is the
+  // record: on a single-line sheet import whose line's catalog colour (or unit
+  // weight) differs from the invoice's own product code, the line takes that
+  // product — quantities and amounts unchanged. Converges: a fixed line has no
+  // catalog key left to disagree.
+  useEffect(() => {
+    if (!user || !lastSynced || !invoices.length || !qaProducts.length) return;
+    const CODE = /^(?:(\d+(?:\.\d+)?)\s*kg\s+)?[A-Z]{2,6}?(\d+)$/i;
+    const qaById = new Map(qaProducts.map(q => [q.id, q] as const));
+    const skuById = new Map(skus.map(sk => [sk.id, sk] as const));
+    const fixed: Invoice[] = [];
+    for (const inv of invoices) {
+      if (!(inv.id || '').startsWith('INV-IMPORT-') || (inv.lineItems || []).length !== 1) continue;
+      const product = (inv.product || '').trim();
+      const m = CODE.exec(product);
+      const li = inv.lineItems[0];
+      if (!m || !li.productKey) continue;
+      const rec: any = qaById.get(li.productKey) || skuById.get(li.productKey);
+      if (!rec || rec.maxColor === undefined || rec.maxColor === null || rec.maxColor === '') continue;
+      const colourOk = Number(rec.maxColor) === Number(m[2]);
+      const weightOk = !m[1] || Number(rec.netWeightKg ?? rec.netWeight ?? 0) === Number(m[1]);
+      if (colourOk && weightOk) continue;
+      const { productKey: _k, productDisplayName: _d, ...rest } = li;
+      fixed.push({ ...inv, lineItems: [{ ...rest, productName: product }] });
+    }
+    if (!fixed.length) return;
+    const byId = new Map(fixed.map(i => [i.id, i] as const));
+    setInvoices(prev => prev.map(i => byId.get(i.id) || i));
+    saveNow(COLLECTIONS.invoices, fixed);
+    console.log(`[invoices] matched ${fixed.length} invoice line(s) to the invoice's own product: ${fixed.map(i => `${i.invoiceNumber || i.bolNumber} ${i.product}`).join(', ')}`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [invoices, qaProducts, skus, user, lastSynced]);
+
   // Demurrage clean-up context: PO / BOL lookups over orders, invoices and the
   // shipment schedule (indexed once per data change, not per invoice).
   const demurrageIndexes = useMemo(() => ({

@@ -2017,10 +2017,25 @@ export function parsedRowsToInvoicesConfigured(
     if (/granulated/.test(v) || /^\s*g[a-z]?\d/i.test(t || '')) return 'granulated';
     return '';
   };
+  // The sheet's product code fixes the GRADE: "GC45" is colour 45, "1000kg GC100"
+  // colour 100 in 1,000 kg units. An order line for a different colour (or unit
+  // weight) is a different product, even with the same sugar type — copying it
+  // put GC100 lines on invoices the sheet records as GC45.
+  const SHEET_CODE_RE = /^(?:(\d+(?:\.\d+)?)\s*kg\s+)?[A-Z]{2,6}?(\d+)$/i;
+  const gradeAgrees = (lines: OrderLineItem[], raw: string): boolean => {
+    const m = SHEET_CODE_RE.exec((raw || '').trim());
+    if (!m) return true;
+    const rec = (key?: string): any => (key ? (qaById.get(key) || skuById.get(key)) : undefined);
+    const known = lines.map(li => rec(li.productKey)).filter(r => r && r.maxColor !== undefined && r.maxColor !== null && r.maxColor !== '');
+    if (!known.length) return true; // no catalog grade on the order lines — can't tell
+    return known.some(r => Number(r.maxColor) === Number(m[2])
+      && (!m[1] || Number(r.netWeightKg ?? r.netWeight ?? 0) === Number(m[1])));
+  };
   const linesMatchSheet = (lines: OrderLineItem[], refs: { productKey?: string }, raw: string): boolean => {
     if (!lines.length || !(raw || '').trim()) return true;
     const keys = lines.map(li => li.productKey).filter(Boolean) as string[];
     if (refs.productKey && keys.length === lines.length) return keys.includes(refs.productKey);
+    if (!gradeAgrees(lines, raw)) return false;
     const want = sugarOfKey(refs.productKey) || sugarOfText(raw);
     if (!want) return true; // can't tell — trust the order
     const have = lines.map(li => sugarOfKey(li.productKey) || sugarOfText(li.productDisplayName) || sugarOfText(li.productName)).filter(Boolean);
