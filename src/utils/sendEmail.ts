@@ -13,6 +13,7 @@
 
 import type { EmailDocumentType } from '../types';
 import { auth } from '../firebaseConfig';
+import { getGmailSendToken, clearGmailSendToken } from './gmailAuth';
 
 export interface SendEmailRequest {
   to: string[];
@@ -112,16 +113,19 @@ export async function sendEmail(req: SendEmailRequest): Promise<SendEmailRespons
   }
 }
 
-/** Send FROM THE SIGNED-IN USER'S OWN GMAIL (/api/send-gmail, Workspace
- *  domain-wide delegation with gmail.send) — the message lands in their Sent
- *  folder and replies come back to them. The server always sends as the
- *  verified sign-in, so `fromAddress` / test mode don't apply here.
- *  `check: true` only confirms Gmail send access (no email is sent). */
+/** Send FROM THE SIGNED-IN USER'S OWN GMAIL (/api/send-gmail) with the
+ *  permission they gave Sweet Pro themselves: the first Send (and the first
+ *  after Google's hourly token expiry) opens a Google window. The message lands
+ *  in their Sent folder and replies come back to them. The server sends only
+ *  as the verified sign-in, so `fromAddress` / test mode don't apply here.
+ *  `check: true` only validates the permission (no email is sent).
+ *  Call it straight from the Send click so the browser allows the window. */
 export async function sendGmail(req: Omit<SendEmailRequest, 'testMode' | 'testAddress' | 'fromAddress'> | { check: true }): Promise<SendEmailResponse & { from?: string }> {
   const user = auth.currentUser;
   if (!user) return { success: false, error: 'Sign in to send email.' };
   try {
-    const idToken = await user.getIdToken();
+    // Google permission FIRST, while the click still allows a pop-up window.
+    let googleAccessToken = await getGmailSendToken();
     let payload: Record<string, unknown>;
     if ('check' in req) {
       payload = { check: true };
@@ -133,12 +137,24 @@ export async function sendGmail(req: Omit<SendEmailRequest, 'testMode' | 'testAd
         fromName: req.fromName, replyTo: req.replyTo,
       };
     }
-    const res = await fetch('/api/send-gmail', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
-      body: JSON.stringify(payload),
-    });
-    const body = await res.json().catch(() => ({} as any));
+    const post = async () => {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/send-gmail', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+        body: JSON.stringify({ ...payload, googleAccessToken }),
+      });
+      return { res, body: await res.json().catch(() => ({} as any)) };
+    };
+    let { res, body } = await post();
+    // Expired / revoked token, or the send permission was unticked: ask Google
+    // again once (re-showing consent for a missing permission) and retry.
+    if (!body.success && (body.code === 'google_token' || body.code === 'scope')) {
+      clearGmailSendToken();
+      googleAccessToken = await getGmailSendToken({ forceConsent: body.code === 'scope' });
+      ({ res, body } = await post());
+    }
+    if (body.code === 'google_token' || body.code === 'scope' || body.code === 'account_mismatch') clearGmailSendToken();
     if (!res.ok || !body.success) return { success: false, error: body?.error || `HTTP ${res.status}` };
     return { success: true, messageId: body.messageId, actualTo: body.actualTo, from: body.from };
   } catch (e: any) {

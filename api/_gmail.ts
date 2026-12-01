@@ -35,10 +35,10 @@ export function normalizePrivateKey(raw: string): string {
 }
 
 /** Authorize as the impersonated mailbox and return a bearer access token.
- *  Default scope is read-only (the PO inbox scan); the contract email passes
- *  gmail.send, which must also be authorized for the service account's
- *  domain-wide delegation in the Workspace Admin console. */
-export async function gmailAccessToken(impersonate: string, scopes: string[] = ['https://www.googleapis.com/auth/gmail.readonly']): Promise<string> {
+ *  READ-ONLY by design (the PO inbox scan): this helper never requests any
+ *  other scope. Sending email uses each user's own Google permission instead
+ *  (api/send-gmail.ts) — never domain-wide delegation. */
+export async function gmailAccessToken(impersonate: string): Promise<string> {
   const email = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
   const rawKey = process.env.GOOGLE_PRIVATE_KEY;
   if (!email || !rawKey) {
@@ -48,7 +48,7 @@ export async function gmailAccessToken(impersonate: string, scopes: string[] = [
   const jwt = new JWT({
     email,
     key,
-    scopes,
+    scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
     subject: impersonate,
   });
   const creds = await jwt.authorize();

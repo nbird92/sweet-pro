@@ -1,29 +1,33 @@
 // Vercel serverless function — sends an email (with an optional PDF attachment)
-// FROM THE SIGNED-IN USER'S OWN GMAIL, via the Workspace service account's
-// domain-wide delegation (gmail.send scope). Used by "Send to Customer" on the
-// Sales Contract preview, so contracts go out from the salesperson's mailbox
-// (and land in their Sent folder) instead of Resend's tester address.
+// FROM THE SIGNED-IN USER'S OWN GMAIL, using the permission that user gave
+// Sweet Pro themselves (Google OAuth, gmail.send). Used by "Send to Customer"
+// on the Sales Contract preview, so contracts go out from the salesperson's
+// mailbox (and land in their Sent folder).
 //
-// Security: the caller must send "Authorization: Bearer <Firebase ID token>".
-// The sender is ALWAYS the verified token's email — the request can't choose
-// who it sends as. GMAIL_SEND_ALLOWED_DOMAINS (else PO_SCAN_ALLOWED_DOMAINS),
-// when set, limits which email domains may send.
+// No company-wide (domain-wide delegation) access is used: the app can only
+// send as a person who approved it in their own Google window.
+//
+// Security — two credentials, and they must be the same person:
+//   • "Authorization: Bearer <Firebase ID token>" — who is signed in to Sweet Pro.
+//   • body.googleAccessToken — that user's Google token. Google's tokeninfo must
+//     report the SAME verified email and the gmail.send scope, or nothing is sent.
+// GMAIL_SEND_ALLOWED_DOMAINS (else PO_SCAN_ALLOWED_DOMAINS), when set, limits
+// which email domains may send.
 //
 // Request body (JSON):
-//   { to: string[], cc?: string[], subject: string, html: string,
-//     attachmentBase64?: string, attachmentFilename?: string,
-//     fromName?: string, replyTo?: string }
-//   { check: true }  — only confirms Gmail send access for the caller (no email).
-// Response: { success: true, messageId, actualTo, from } | { success: false, error }
+//   { googleAccessToken, to: string[], cc?: string[], subject: string, html: string,
+//     attachmentBase64?: string, attachmentFilename?: string, fromName?: string, replyTo?: string }
+//   { googleAccessToken, check: true } — only validates the permission (no email).
+// Response: { success: true, messageId, actualTo, from }
+//         | { success: false, error, code? }   code: 'google_token' | 'scope' | 'account_mismatch'
 //
-// Env: GOOGLE_SERVICE_ACCOUNT_EMAIL / GOOGLE_PRIVATE_KEY (the same delegated
-// service account the PO inbox scan uses) and FIREBASE_PROJECT_ID /
-// FIREBASE_CLIENT_EMAIL / FIREBASE_PRIVATE_KEY (to verify the ID token).
+// Env: FIREBASE_PROJECT_ID / FIREBASE_CLIENT_EMAIL / FIREBASE_PRIVATE_KEY (to
+// verify the Firebase ID token).
 
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { initializeApp, getApps, cert } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { gmailAccessToken, normalizePrivateKey } from './_gmail.js';
+import { normalizePrivateKey } from './_gmail.js';
 import { buildMimeMessage, EMAIL_RE, oneLine } from './_gmailMime.js';
 
 const GMAIL_SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send';
@@ -43,22 +47,10 @@ function addressList(v: unknown): string[] {
   return list.map(x => oneLine(String(x ?? ''))).filter(Boolean);
 }
 
-/** Friendly message for the Google token / API errors operators will hit. */
-function explainGmailError(e: unknown, sender: string): string {
-  const msg = e instanceof Error ? e.message : String(e);
-  if (/unauthorized_client|not authorized to retrieve access tokens|scope/i.test(msg)) {
-    return `Gmail sending isn't authorized for the app yet. A Google Workspace admin must add ${GMAIL_SEND_SCOPE} to the service account's domain-wide delegation (admin.google.com → Security → API controls → Domain-wide delegation). (${msg.slice(0, 200)})`;
-  }
-  if (/invalid_grant|invalid email|user not found|delegation denied/i.test(msg)) {
-    return `Gmail can't send as ${sender}: that account isn't a user in the Google Workspace the app is delegated for. (${msg.slice(0, 200)})`;
-  }
-  return msg;
-}
-
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') return res.status(405).json({ success: false, error: 'Method not allowed' });
 
-  // 1. Who is sending: the verified Firebase user, never a value from the body.
+  // 1. Who is signed in to Sweet Pro (never a value from the body).
   const authHeader = (req.headers['authorization'] as string) || '';
   if (!authHeader.startsWith('Bearer ')) return res.status(401).json({ success: false, error: 'Sign in to send email.' });
   let sender = '';
@@ -83,12 +75,31 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   const body = (typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body) || {};
 
-  // 2. Gmail access as that user (gmail.send only).
-  let token: string;
+  // 2. The user's own Google permission: same person, with gmail.send.
+  const googleToken = typeof body.googleAccessToken === 'string' ? body.googleAccessToken.trim() : '';
+  if (!googleToken) {
+    return res.status(401).json({ success: false, code: 'google_token', error: 'Allow Sweet Pro to send email from your Gmail (a Google window opens when you click Send).' });
+  }
   try {
-    token = await gmailAccessToken(sender, [GMAIL_SEND_SCOPE]);
+    const ti = await fetch('https://oauth2.googleapis.com/tokeninfo', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ access_token: googleToken }).toString(),
+    });
+    const info: any = await ti.json().catch(() => ({}));
+    if (!ti.ok || info.error || !(Number(info.expires_in) > 0)) {
+      return res.status(401).json({ success: false, code: 'google_token', error: 'Your Gmail permission has expired. Click Send again to renew it.' });
+    }
+    const googleEmail = String(info.email || '').toLowerCase();
+    if (!googleEmail || googleEmail !== sender || String(info.email_verified) === 'false') {
+      return res.status(403).json({ success: false, code: 'account_mismatch', error: `The Google account you allowed (${googleEmail || 'unknown'}) isn't the one signed in to Sweet Pro (${sender}).` });
+    }
+    const scopes = String(info.scope || '').split(/\s+/);
+    if (!scopes.includes(GMAIL_SEND_SCOPE) && !scopes.includes('https://mail.google.com/')) {
+      return res.status(403).json({ success: false, code: 'scope', error: 'Sweet Pro wasn\'t given permission to send email. Click Send again and tick "Send email on your behalf" in the Google window.' });
+    }
   } catch (e) {
-    return res.status(502).json({ success: false, error: explainGmailError(e, sender) });
+    return res.status(502).json({ success: false, error: `Couldn't check your Gmail permission with Google: ${e instanceof Error ? e.message : String(e)}` });
   }
   if (body.check === true) return res.status(200).json({ success: true, check: true, from: sender });
 
@@ -111,17 +122,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     attachmentFilename: typeof body.attachmentFilename === 'string' ? body.attachmentFilename : '',
   });
 
-  // 4. Send (lands in the sender's Sent folder).
+  // 4. Send from the user's own mailbox (lands in their Sent folder).
   try {
-    const r = await fetch(`https://gmail.googleapis.com/gmail/v1/users/${encodeURIComponent(sender)}/messages/send`, {
+    const r = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      headers: { Authorization: `Bearer ${googleToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ raw: Buffer.from(mime, 'utf8').toString('base64url') }),
     });
     const out: any = await r.json().catch(() => ({}));
     if (!r.ok) {
       const msg = out?.error?.message || `Gmail API HTTP ${r.status}`;
-      return res.status(502).json({ success: false, error: `Gmail error: ${explainGmailError(new Error(msg), sender)}` });
+      if (r.status === 401) return res.status(401).json({ success: false, code: 'google_token', error: 'Your Gmail permission has expired. Click Send again to renew it.' });
+      if (r.status === 403 && /scope|permission/i.test(msg)) return res.status(403).json({ success: false, code: 'scope', error: `Sweet Pro isn't allowed to send from your Gmail: ${msg}` });
+      return res.status(502).json({ success: false, error: `Gmail error: ${msg}` });
     }
     return res.status(200).json({ success: true, messageId: out.id || '', actualTo: to, from: sender });
   } catch (e) {
