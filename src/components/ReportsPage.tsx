@@ -1509,11 +1509,15 @@ export default function ReportsPage({
     const ordMt = (o: Order) => (o.lineItems && o.lineItems.length)
       ? o.lineItems.reduce((s, li) => s + (li.totalWeight || 0), 0)
       : 0;
-    // "On order" = confirmed demand not yet invoiced (Open / Confirmed), scheduled
-    // to ship in the report year (undated orders always count).
+    // "On order" = every Open / Confirmed order not yet invoiced (by BOL), ANY
+    // ship date — the same orders the customer's Current Orders list shows. The
+    // report year scopes sales only.
     const yr = String(reportYear);
+    const invoicedBols = new Set(invoices
+      .filter(i => i.status !== 'Cancelled' && i.status !== 'Credit' && i.bolNumber)
+      .map(i => (i.bolNumber || '').trim().toUpperCase()));
     const onOrder = (o: Order) => (o.status === 'Open' || o.status === 'Confirmed')
-      && (!(o.shipmentDate || o.date) || (o.shipmentDate || o.date || '').startsWith(yr));
+      && !invoicedBols.has((o.bolNumber || '').trim().toUpperCase());
 
     // ONE pass over orders: bucket on-order indices per customer key (raw +
     // resolved, deduped on read) and MT per contract number, instead of
