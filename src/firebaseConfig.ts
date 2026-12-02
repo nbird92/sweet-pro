@@ -16,4 +16,9 @@ export const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const storage = getStorage(app);
 export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ hd: 'sucrosourcing.com' });
+// Always show Google's account picker (people are often signed in to several
+// accounts). No hosted-domain hint: the team signs in with @sucro.ca and
+// @sucro.us accounts, and the old 'sucrosourcing.com' hint matched neither.
+// Who gets in is decided by the People table (appStatus/access + Firestore
+// rules), not by this hint.
+googleProvider.setCustomParameters({ prompt: 'select_account' });
