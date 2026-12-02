@@ -40,7 +40,7 @@ import type {
 } from '../types';
 import { resolveShortForm } from '../utils/namingFormulaResolver';
 import { computeVolumeTaken } from '../utils/contractMatch';
-import { sendEmail } from '../utils/sendEmail';
+import { sendGmail } from '../utils/sendEmail';
 import CustomerContractsTable, { isContractActive } from './CustomerContractsTable';
 import CustomerSalesByMonth, { customerSalesRows, type InvoiceLineLabel } from './CustomerSalesByMonth';
 
@@ -1471,7 +1471,11 @@ export default function ReportsPage({
     setReportEmailResult(null);
     try {
       const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      const res = await sendEmail({
+      // Sent FROM THE USER'S OWN GMAIL with their own permission (a Google window
+      // the first time / after Google's hourly expiry) — not Resend, whose test
+      // sender only delivers to the account owner. Lands in their Sent folder;
+      // replies come back to them.
+      const res = await sendGmail({
         to,
         cc: split(reportEmailCc),
         subject: reportEmailSubject || `Sales Report — ${reportPdf.customer}`,
@@ -1479,7 +1483,6 @@ export default function ReportsPage({
         attachment: reportPdf.blob,
         attachmentFilename: reportPdf.filename,
         ...(senderName ? { fromName: senderName } : {}),
-        ...(senderEmail ? { replyTo: senderEmail } : {}),
       });
       setReportEmailResult(res.success
         ? { ok: true, message: `Sent to ${(res.actualTo || to).join(', ')}` }
@@ -1968,6 +1971,7 @@ export default function ReportsPage({
                   <label className="text-[10px] uppercase font-bold opacity-60">From</label>
                   <div className="w-full bg-[#F5F5F5] border border-[#141414]/30 p-2 text-sm text-[#141414]/70">
                     {senderName || 'Sucro Canada'}{senderEmail ? ` <${senderEmail}>` : ''}
+                    <span className="opacity-60"> · sent from your Gmail</span>
                   </div>
                 </div>
                 <div className="space-y-1">
