@@ -19658,6 +19658,15 @@ export default function App() {
               }}
               className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:outline-none focus:ring-2 focus:ring-[#141414]/10"
             >
+              {/* Without a placeholder the browser DISPLAYS the first customer
+                  (4C Canada) while none is chosen, so a quote / contract / email
+                  could go out with a blank customer that looked selected. */}
+              {!customer && <option value="">Select a customer…</option>}
+              {/* A saved customer name that isn't in the list (renamed / removed)
+                  still shows as itself instead of falling back to the first one. */}
+              {customer && !customers.some(c => c.name === customer) && !quoteLeads.some(l => l.customerName === customer) && (
+                <option value={customer}>{customer}</option>
+              )}
               <optgroup label="Customers">
                 {[...customers].sort((a, b) => (a.name || "").localeCompare(b.name || "", undefined, { sensitivity: "base" })).map(c => <option key={c.id} value={c.name}>{c.name}</option>)}
               </optgroup>
