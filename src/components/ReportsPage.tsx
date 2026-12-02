@@ -42,12 +42,16 @@ import { resolveShortForm } from '../utils/namingFormulaResolver';
 import { computeVolumeTaken } from '../utils/contractMatch';
 import { sendEmail } from '../utils/sendEmail';
 import CustomerContractsTable, { isContractActive } from './CustomerContractsTable';
-import CustomerSalesByMonth, { customerSalesRows } from './CustomerSalesByMonth';
+import CustomerSalesByMonth, { customerSalesRows, type InvoiceLineLabel } from './CustomerSalesByMonth';
 
 // ─── Props ──────────────────────────────────────────────────────────────────
 
 interface ReportsPageProps {
   invoices: Invoice[];
+  /** The invoice table's resolvers (App.tsx) — sales are reported under exactly
+   *  the products the invoice table shows. */
+  lineItemToShortform?: InvoiceLineLabel;
+  productToShortform?: (name?: string) => string;
   orders: Order[];
   contracts: Contract[];
   customers: Customer[];
@@ -83,6 +87,8 @@ function formatCurrency(n: number): string {
 
 export default function ReportsPage({
   invoices,
+  lineItemToShortform,
+  productToShortform,
   orders,
   contracts,
   customers,
@@ -244,14 +250,6 @@ export default function ReportsPage({
     return out;
   }, [customerNameIndex]);
 
-  // Resolve any free-text invoice product string to the CURRENT SKU's name.
-  // Returns null when the product no longer exists in the catalog.
-  const resolveProductName = useCallback((rawProduct: string | undefined): string | null => {
-    const match = resolveToCatalog(rawProduct);
-    if (!match || (!match.sku && !match.qa)) return null;
-    return match.sku?.name || match.qa?.skuName || null;
-  }, [resolveToCatalog]);
-
   // Resolve any free-text product name to the SKU's shortform. Returns null
   // when the product is no longer in the catalog so the report can skip it.
   const shortformCache = useMemo(() => new Map<string, string | null>(), [resolveToCatalog, sugarTypes, productGroups, namingFormulas]);
@@ -289,8 +287,19 @@ export default function ReportsPage({
     const wt = product.netWeightKg ? `${product.netWeightKg}kg ` : '';
     return `${wt}${st.abbreviation}${co}${product.maxColor}`;
   }
-  // Stable product label for the shared customer tables (memoized resolver).
-  const reportProductLabel = useCallback((n?: string) => (toShortform(n) || n || '(unknown)').trim(), [toShortform]);
+  // Stable product label for the shared customer tables: the app's own resolver
+  // (the one the invoice table uses) when given, else this page's.
+  const reportProductLabel = useCallback((n?: string) => ((productToShortform ? productToShortform(n) : toShortform(n)) || n || '(unknown)').trim(), [toShortform, productToShortform]);
+  // An invoice / order LINE named exactly as the invoice and orders tables name it
+  // (catalog link first) — a line stored as "Bulk" or a display name is never
+  // re-guessed from its text (that turned Canada Bread's LC100 into LC325).
+  const invoiceLineLabel = useCallback((li: { productKey?: string; productDisplayName?: string; productName: string }) =>
+    ((lineItemToShortform ? lineItemToShortform(li) : '') || '').trim() || reportProductLabel(li.productDisplayName || li.productName),
+  [lineItemToShortform, reportProductLabel]);
+  /** The invoice table's Product cell for an invoice. */
+  const invoiceTableProduct = useCallback((inv: Invoice) => (inv.lineItems?.length
+    ? inv.lineItems.map(li => invoiceLineLabel(li)).filter(Boolean).join(', ')
+    : (inv.product ? reportProductLabel(inv.product) : '')), [invoiceLineLabel, reportProductLabel]);
 
   // ── Sort/Search state per report ──────────────────────────────────────────
   const [trendYear, setTrendYear] = useState<string>('all');
@@ -513,11 +522,11 @@ export default function ReportsPage({
     const map = new Map<string, { customer: string; product: string; totalMt: number; totalRevenue: number; invoiceCount: number }>();
 
     for (const inv of invoices) {
-      if (!inv.customer || !inv.product) continue;
+      if (!inv.customer) continue;
       const cust = resolveCustomerName(inv.customer);
-      // Resolve to the catalog when possible, but never drop an unresolvable
-      // product — that silently emptied the ranking.
-      const prod = resolveProductName(inv.product) || inv.product.trim();
+      // The product the invoice table shows for this invoice (its lines by
+      // catalog link; its own product only when it has none).
+      const prod = invoiceTableProduct(inv);
       if (!prod) continue;
       const key = `${cust}|||${prod}`;
       // qty is no longer a precondition, so coerce it — a missing qty must add 0,
@@ -546,7 +555,7 @@ export default function ReportsPage({
       avgPrice: r.totalMt > 0 ? r.totalRevenue / r.totalMt : 0,
       pctOfTotal: grandTotal > 0 ? (r.totalMt / grandTotal) * 100 : 0,
     }));
-  }, [invoices, resolveCustomerName, resolveProductName]);
+  }, [invoices, resolveCustomerName, invoiceTableProduct]);
 
   const sortedTopCombinations = useMemo(() => {
     let list = topCombinations;
@@ -1388,7 +1397,7 @@ export default function ReportsPage({
       .map(o => ({
         bol: o.bolNumber || '',
         customer: o.customer || '',
-        product: (o.lineItems || []).map(li => reportProductLabel(li.productDisplayName || li.productName)).filter(Boolean).join(', ')
+        product: (o.lineItems || []).map(li => invoiceLineLabel(li)).filter(Boolean).join(', ')
           || (o.product ? reportProductLabel(o.product) : ''),
         po: o.po || '',
         shipDate: o.shipmentDate || '',
@@ -1410,7 +1419,7 @@ export default function ReportsPage({
       contractCount: row.contractCount,
       remainingTotal: row.remainingTotal,
       byMonth: monthlyFor(row.memberIds).byMonth,
-      salesRows: members.length ? customerSalesRows(members, invoices, reportProductLabel, reportYear) : [],
+      salesRows: members.length ? customerSalesRows(members, invoices, reportProductLabel, reportYear, invoiceLineLabel) : [],
       orders: currentOrdersFor(row.memberIds),
       contracts: row.contractRows,
     });
@@ -1791,6 +1800,7 @@ export default function ReportsPage({
                     customer={members}
                     invoices={invoices}
                     label={reportProductLabel}
+                    lineLabel={invoiceLineLabel}
                     year={reportYear}
                     years={reportYears}
                     onYearChange={setReportYear}

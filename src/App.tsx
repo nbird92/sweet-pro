@@ -17035,6 +17035,8 @@ export default function App() {
       return (
         <ReportsPage
           invoices={invoices}
+          lineItemToShortform={lineItemToShortform}
+          productToShortform={productToShortform}
           orders={orders}
           contracts={contracts}
           customers={customers}
@@ -27407,6 +27409,7 @@ export default function App() {
             customerGroups={customerGroups}
             contractStats={contractVolumeStats}
             toShortform={productToShortform}
+            lineItemToShortform={lineItemToShortform}
             onEdit={() => { const c = customers.find(x => x.id === summaryCustomer.id) || summaryCustomer; setSummaryCustomer(null); setEditingCustomer(c); }}
             onOpenContract={(ct) => { setSummaryCustomer(null); setActivePage('Contracts'); setSelectedContractDetail(ct); }}
             onBookContract={(q) => bookContractFromQuote(customers.find(x => x.id === summaryCustomer.id) || summaryCustomer, q)}

@@ -62,20 +62,30 @@ export function customerSalesYears(customer: Customer | Customer[], invoices: In
   return Array.from(ys).sort((a, b) => b - a);
 }
 
+/** The invoice table's line resolver (App.tsx lineItemToShortform): a line's
+ *  catalog link (productKey) first, so a line stored as "Bulk" / a display name
+ *  shows the product it really is — never a text guess. */
+export type InvoiceLineLabel = (li: { productKey?: string; productDisplayName?: string; productName: string }) => string;
+
+/** Products an invoice was invoiced for, with MT — EXACTLY as the invoice table
+ *  names them: each line through the table's line resolver, the invoice's own
+ *  product only when it has no lines. Mixed loads split the MT by line weight. */
+export function invoiceProductsMt(inv: Invoice, label: (name?: string) => string, lineLabel?: InvoiceLineLabel): { product: string; mt: number }[] {
+  const lines = (inv.lineItems || []).filter(li => li.productKey || (li as any).productDisplayName || li.productName);
+  const nameOf = (li: any) => (lineLabel ? (lineLabel(li) || '').trim() : '') || label(li.productDisplayName || li.productName);
+  const totalW = lines.reduce((s, li) => s + (Number((li as any).totalWeight) || 0), 0);
+  if (lines.length > 1 && totalW > 0) {
+    return lines.map(li => ({ product: nameOf(li), mt: (inv.qty || 0) * (Number((li as any).totalWeight) || 0) / totalW }));
+  }
+  if (lines.length) return [{ product: nameOf(lines[0]), mt: inv.qty || 0 }];
+  return [{ product: label(inv.product), mt: inv.qty || 0 }];
+}
+
 /** Product × month rows (12 values, MT) for one customer and calendar year —
  *  the data behind the table. Exported so the PDF report prints the same numbers. */
-export function customerSalesRows(customer: Customer | Customer[], invoices: Invoice[], label: (name?: string) => string, year: number): { name: string; values: number[] }[] {
+export function customerSalesRows(customer: Customer | Customer[], invoices: Invoice[], label: (name?: string) => string, year: number, lineLabel?: InvoiceLineLabel): { name: string; values: number[] }[] {
   const names = namesOf(customer);
-  // Split an invoice's MT across its line items (by weight) so mixed loads land on the right product.
-  const invoiceProductMt = (inv: Invoice): { product: string; mt: number }[] => {
-    const lines = (inv.lineItems || []).filter(li => (li as any).productDisplayName || li.productName);
-    const totalW = lines.reduce((s, li) => s + (Number((li as any).totalWeight) || 0), 0);
-    if (lines.length > 1 && totalW > 0) {
-      return lines.map(li => ({ product: label((li as any).productDisplayName || li.productName), mt: (inv.qty || 0) * (Number((li as any).totalWeight) || 0) / totalW }));
-    }
-    const li = lines[0] as any;
-    return [{ product: label(li?.productDisplayName || inv.product || li?.productName), mt: inv.qty || 0 }];
-  };
+  const invoiceProductMt = (inv: Invoice) => invoiceProductsMt(inv, label, lineLabel);
   const m = new Map<string, number[]>();
   for (const inv of invoices) {
     if (inv.status === 'Cancelled' || !names.has(norm(inv.customer))) continue;
@@ -90,12 +100,14 @@ export function customerSalesRows(customer: Customer | Customer[], invoices: Inv
   return Array.from(m.entries()).map(([name, values]) => ({ name, values })).sort((a, b) => a.name.localeCompare(b.name));
 }
 
-export default function CustomerSalesByMonth({ customer, invoices, label, year, years, onYearChange }: {
+export default function CustomerSalesByMonth({ customer, invoices, label, lineLabel, year, years, onYearChange }: {
   /** One customer, or every member of a customer group. */
   customer: Customer | Customer[];
   invoices: Invoice[];
   /** Product short-form resolver. */
   label: (name?: string) => string;
+  /** The invoice table's line resolver — names lines exactly as that table does. */
+  lineLabel?: InvoiceLineLabel;
   year: number;
   /** Year options; defaults to the years this customer has sales in. */
   years?: number[];
@@ -107,7 +119,7 @@ export default function CustomerSalesByMonth({ customer, invoices, label, year, 
     return Array.from(ys).sort((a, b) => b - a);
   }, [years, customer, invoices, year]);
 
-  const rows = useMemo(() => customerSalesRows(customer, invoices, label, year), [customer, invoices, label, year]);
+  const rows = useMemo(() => customerSalesRows(customer, invoices, label, year, lineLabel), [customer, invoices, label, year, lineLabel]);
 
   return (
     <div className="bg-white border border-[#141414] p-4 space-y-3">

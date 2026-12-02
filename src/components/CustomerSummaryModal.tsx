@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import CustomerContractsTable from './CustomerContractsTable';
-import CustomerSalesByMonth, { MonthMatrix } from './CustomerSalesByMonth';
+import CustomerSalesByMonth, { MonthMatrix, invoiceProductsMt, type InvoiceLineLabel } from './CustomerSalesByMonth';
 import { X, Pencil, Building2, FileText, BarChart3, TrendingUp, Receipt, ExternalLink, Trash2, FileSignature } from 'lucide-react';
 import { Customer, Contract, Invoice, Order, CustomerForecast, FiscalYear, Person, CustomerGroup, SavedQuote } from '../types';
 import { fmtN } from '../utils/fmt';
@@ -20,6 +20,8 @@ interface Props {
   customerGroups: CustomerGroup[];
   contractStats: Map<string, { taken: number; onOrder: number; outstanding: number }>;
   toShortform: (name: string | undefined) => string;
+  /** The invoice table's line resolver — sales name products exactly as that table does. */
+  lineItemToShortform?: InvoiceLineLabel;
   onEdit: () => void;
   onOpenContract: (c: Contract) => void;
   onDeleteQuote: (quoteId: string) => void;
@@ -52,7 +54,7 @@ const Stat = ({ label, value, sub }: { label: string; value: string; sub?: strin
   </div>
 );
 
-export default function CustomerSummaryModal({ customer, contracts, invoices, orders, customerForecasts, fiscalYears, people, customerGroups, contractStats, toShortform, onEdit, onOpenContract, onDeleteQuote, onBookContract, onClose }: Props) {
+export default function CustomerSummaryModal({ customer, contracts, invoices, orders, customerForecasts, fiscalYears, people, customerGroups, contractStats, toShortform, lineItemToShortform, onEdit, onOpenContract, onDeleteQuote, onBookContract, onClose }: Props) {
   const [tab, setTab] = useState<Tab>('details');
   const [openQuoteId, setOpenQuoteId] = useState<string | null>(null);
   const names = useMemo(() => new Set([norm(customer.name), ...itasNamesOf(customer).map(norm)].filter(Boolean)), [customer]);
@@ -61,16 +63,9 @@ export default function CustomerSummaryModal({ customer, contracts, invoices, or
   // ── Invoices for this customer (non-cancelled) ──
   const custInvoices = useMemo(() => invoices.filter(i => i.status !== 'Cancelled' && names.has(norm(i.customer))), [invoices, names]);
 
-  // Split an invoice's MT across its line items (by weight) so mixed loads land on the right product.
-  const invoiceProductMt = (inv: Invoice): { product: string; mt: number }[] => {
-    const lines = (inv.lineItems || []).filter(li => (li as any).productDisplayName || li.productName);
-    const totalW = lines.reduce((s, li) => s + (Number((li as any).totalWeight) || 0), 0);
-    if (lines.length > 1 && totalW > 0) {
-      return lines.map(li => ({ product: label((li as any).productDisplayName || li.productName), mt: (inv.qty || 0) * (Number((li as any).totalWeight) || 0) / totalW }));
-    }
-    const li = lines[0] as any;
-    return [{ product: label(li?.productDisplayName || inv.product || li?.productName), mt: inv.qty || 0 }];
-  };
+  // Products as the invoice table names them (lines by catalog link); mixed
+  // loads split the MT by line weight.
+  const invoiceProductMt = (inv: Invoice): { product: string; mt: number }[] => invoiceProductsMt(inv, label, lineItemToShortform);
 
   // ── Sales tab ──
   const [salesYear, setSalesYear] = useState<number>(new Date().getFullYear());
@@ -280,7 +275,7 @@ export default function CustomerSummaryModal({ customer, contracts, invoices, or
           )}
 
           {tab === 'sales' && (
-            <CustomerSalesByMonth customer={customer} invoices={invoices} label={label} year={salesYear} onYearChange={setSalesYear} />
+            <CustomerSalesByMonth customer={customer} invoices={invoices} label={label} lineLabel={lineItemToShortform} year={salesYear} onYearChange={setSalesYear} />
           )}
 
           {tab === 'quotes' && (
