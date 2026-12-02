@@ -3863,6 +3863,73 @@ export default function App() {
       setIsFetchingLiveSugar(false);
     }
   };
+  /** The live ICE Sugar #11 board (Customer Quote page + Dashboard). */
+  const renderLiveSugarBoard = () => (
+    <div className="bg-white border border-[#141414] shadow-[4px_4px_0px_0px_rgba(20,20,20,1)] overflow-hidden">
+      <div className="bg-[#141414] text-[#E4E3E0] px-4 py-3 flex items-center justify-between gap-3">
+        <h3 className="text-xs font-bold uppercase tracking-widest flex items-center gap-2"><TrendingUp size={14} /> Live ICE Sugar #11 (SB) — Yahoo Finance (delayed ~15 min)</h3>
+        <div className="flex items-center gap-3">
+          {liveSugar?.fx && (
+            <span className="text-[10px] font-bold uppercase tracking-widest opacity-80">USD/CAD <span className="font-mono">{fmtN(Number(liveSugar.fx.lastPrice || 0), 4)}</span></span>
+          )}
+          <span className="text-[10px] opacity-60">{liveSugar?.lastUpdated ? `as of ${new Date(liveSugar.lastUpdated).toLocaleTimeString()}` : ''}</span>
+          <button
+            onClick={fetchLiveSugar}
+            disabled={isFetchingLiveSugar}
+            className="px-3 py-1.5 bg-white/10 text-[10px] font-bold uppercase flex items-center gap-1.5 hover:bg-white/20 transition-colors disabled:opacity-50"
+          >
+            <RefreshCw size={11} className={isFetchingLiveSugar ? 'animate-spin' : ''} /> Refresh Live
+          </button>
+        </div>
+      </div>
+      {liveSugarError ? (
+        <div className="p-4 text-xs text-red-700 bg-red-50">
+          Live quotes unavailable: {liveSugarError}
+        </div>
+      ) : !liveSugar ? (
+        <div className="p-4 text-xs opacity-50 italic">{isFetchingLiveSugar ? 'Loading live quotes…' : 'No live quotes loaded yet.'}</div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="bg-[#F5F5F5] text-[10px] uppercase tracking-widest border-b border-[#141414]">
+                <th className="p-3 border-r border-[#141414]/10">Contract</th>
+                <th className="p-3 border-r border-[#141414]/10 text-right">Last (¢/lb)</th>
+                <th className="p-3 border-r border-[#141414]/10 text-right">Chg</th>
+                <th className="p-3 border-r border-[#141414]/10 text-right">%Chg</th>
+                <th className="p-3 border-r border-[#141414]/10 text-right">Open</th>
+                <th className="p-3 border-r border-[#141414]/10 text-right">High</th>
+                <th className="p-3 border-r border-[#141414]/10 text-right">Low</th>
+                <th className="p-3 border-r border-[#141414]/10 text-right">Prev Close</th>
+                <th className="p-3">Trade Time</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#141414]/10">
+              {liveSugar.contracts.map((q: any) => {
+                const chg = Number(q.netChange || 0);
+                return (
+                  <tr key={q.symbol} className="hover:bg-[#F9F9F9] transition-colors">
+                    <td className="p-3 text-xs font-bold border-r border-[#141414]/10">{q.name || q.symbol} <span className="font-mono opacity-50">{q.symbol}</span></td>
+                    <td className="p-3 text-xs font-mono font-bold text-right border-r border-[#141414]/10">{fmtN(Number(q.lastPrice ?? 0), 2)}</td>
+                    <td className={`p-3 text-xs font-mono text-right border-r border-[#141414]/10 ${chg > 0 ? 'text-emerald-700' : chg < 0 ? 'text-red-700' : ''}`}>{chg > 0 ? '+' : ''}{fmtN(chg, 2)}</td>
+                    <td className={`p-3 text-xs font-mono text-right border-r border-[#141414]/10 ${chg > 0 ? 'text-emerald-700' : chg < 0 ? 'text-red-700' : ''}`}>{q.percentChange != null ? `${fmtN(Number(q.percentChange), 2)}%` : '—'}</td>
+                    <td className="p-3 text-xs font-mono text-right border-r border-[#141414]/10">{q.open != null ? fmtN(Number(q.open), 2) : '—'}</td>
+                    <td className="p-3 text-xs font-mono text-right border-r border-[#141414]/10">{q.high != null ? fmtN(Number(q.high), 2) : '—'}</td>
+                    <td className="p-3 text-xs font-mono text-right border-r border-[#141414]/10">{q.low != null ? fmtN(Number(q.low), 2) : '—'}</td>
+                    <td className="p-3 text-xs font-mono text-right border-r border-[#141414]/10">{q.previousClose != null ? fmtN(Number(q.previousClose), 2) : '—'}</td>
+                    <td className="p-3 text-xs">{q.tradeTimestamp ? new Date(q.tradeTimestamp).toLocaleString() : '—'}</td>
+                  </tr>
+                );
+              })}
+              {liveSugar.contracts.length === 0 && (
+                <tr><td colSpan={9} className="p-4 text-center text-xs opacity-50 italic">No SB contracts returned.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
   // USD/CAD forward rates (FXEmpire via /api/fx-forwards).
   const [fxForwards, setFxForwards] = useState<{ forwardRates: Record<string, { Bid: number; Mid: number; Ask: number; SpotRate: number; Points: number }>; lastUpdated: string } | null>(null);
   const [fxForwardsError, setFxForwardsError] = useState<string | null>(null);
@@ -5295,6 +5362,9 @@ export default function App() {
     if ((activePage === 'Customer Quote' || activePage === 'US #11 Market') && isSalesUser && !isFetchingLiveSugar) {
       fetchLiveSugar();
       fetchFxForwards();
+    } else if (activePage === 'Dashboard' && isSalesUser && !isFetchingLiveSugar) {
+      // The Dashboard shows the same live Sugar #11 board.
+      fetchLiveSugar();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activePage, isSalesUser]);
@@ -14148,7 +14218,7 @@ export default function App() {
         return [
           {
             sheetName: 'Weekly Totals',
-            title: 'Weekly Completed Totals',
+            title: `Weekly Invoiced Volume Totals - ${new Date().getFullYear()}`,
             subtitle: `Generated ${new Date().toLocaleDateString()}`,
             columns: [
               { header: 'Week', key: 'week' },
@@ -14207,7 +14277,7 @@ export default function App() {
           {/* Sales vs Forecast & Budget — current period and fiscal year */}
           <SalesForecastSummary invoices={invoices} customerForecasts={customerForecasts} fiscalYears={fiscalYears} customers={customers} orders={orders} />
 
-          {/* Weekly Completed Totals Chart */}
+          {/* Weekly Invoiced Volume Totals chart */}
           {sortedWeeks.length > 0 && (() => {
             const chronoWeeks = [...sortedWeeks].reverse();
             const maxVolume = Math.max(...chronoWeeks.map(w => weeklyTotals[w].volume), 1);
@@ -14217,7 +14287,7 @@ export default function App() {
             return (
               <div className="bg-white border border-[#141414] shadow-[4px_4px_0px_0px_rgba(20,20,20,1)]">
                 <div className="bg-[#141414] text-[#E4E3E0] p-4 flex justify-between items-center">
-                  <h3 className="text-xs font-bold uppercase tracking-widest">Weekly Completed Totals — {new Date().getFullYear()}</h3>
+                  <h3 className="text-xs font-bold uppercase tracking-widest">Weekly Invoiced Volume Totals - {new Date().getFullYear()}</h3>
                   <div className="flex gap-6 text-[10px]">
                     <span>Total Volume: <strong>{Math.round(grandVolume).toLocaleString()} MT</strong></span>
                     <span title={`Total volume ÷ ${chronoWeeks.length} week${chronoWeeks.length === 1 ? '' : 's'} (Week 1 to the current week)`}>Weekly Average: <strong>{Math.round(grandVolume / Math.max(chronoWeeks.length, 1)).toLocaleString()} MT</strong></span>
@@ -14255,11 +14325,14 @@ export default function App() {
             );
           })()}
 
+          {/* Live ICE Sugar #11 board — the same one as the Customer Quote page (Sales dept). */}
+          {isSalesUser && renderLiveSugarBoard()}
+
           <div>
             {/* Weekly Totals Table */}
             <div className="bg-white border border-[#141414] shadow-[4px_4px_0px_0px_rgba(20,20,20,1)] overflow-x-auto">
               <div className="bg-[#141414] text-[#E4E3E0] p-4">
-                <h3 className="text-xs font-bold uppercase tracking-widest">Weekly Completed Totals — {new Date().getFullYear()}</h3>
+                <h3 className="text-xs font-bold uppercase tracking-widest">Weekly Invoiced Volume Totals - {new Date().getFullYear()}</h3>
               </div>
               <table className="w-full text-left border-collapse">
                 <thead>
@@ -18909,74 +18982,9 @@ export default function App() {
             Last Updated: {lastMarketUpdate ? new Date(lastMarketUpdate).toLocaleString() : 'Never'}
           </div>
 
-          {/* ── LIVE ICE Sugar #11 board (Barchart OnDemand) — Sales dept only.
-              Loads when a sales user opens the Customer Quote page; no polling. ── */}
-          {isSalesUser && (
-          <div className="bg-white border border-[#141414] shadow-[4px_4px_0px_0px_rgba(20,20,20,1)] overflow-hidden">
-            <div className="bg-[#141414] text-[#E4E3E0] px-4 py-3 flex items-center justify-between gap-3">
-              <h3 className="text-xs font-bold uppercase tracking-widest flex items-center gap-2"><TrendingUp size={14} /> Live ICE Sugar #11 (SB) — Yahoo Finance (delayed ~15 min)</h3>
-              <div className="flex items-center gap-3">
-                {liveSugar?.fx && (
-                  <span className="text-[10px] font-bold uppercase tracking-widest opacity-80">USD/CAD <span className="font-mono">{fmtN(Number(liveSugar.fx.lastPrice || 0), 4)}</span></span>
-                )}
-                <span className="text-[10px] opacity-60">{liveSugar?.lastUpdated ? `as of ${new Date(liveSugar.lastUpdated).toLocaleTimeString()}` : ''}</span>
-                <button
-                  onClick={fetchLiveSugar}
-                  disabled={isFetchingLiveSugar}
-                  className="px-3 py-1.5 bg-white/10 text-[10px] font-bold uppercase flex items-center gap-1.5 hover:bg-white/20 transition-colors disabled:opacity-50"
-                >
-                  <RefreshCw size={11} className={isFetchingLiveSugar ? 'animate-spin' : ''} /> Refresh Live
-                </button>
-              </div>
-            </div>
-            {liveSugarError ? (
-              <div className="p-4 text-xs text-red-700 bg-red-50">
-                Live quotes unavailable: {liveSugarError}
-              </div>
-            ) : !liveSugar ? (
-              <div className="p-4 text-xs opacity-50 italic">{isFetchingLiveSugar ? 'Loading live quotes…' : 'No live quotes loaded yet.'}</div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="bg-[#F5F5F5] text-[10px] uppercase tracking-widest border-b border-[#141414]">
-                      <th className="p-3 border-r border-[#141414]/10">Contract</th>
-                      <th className="p-3 border-r border-[#141414]/10 text-right">Last (¢/lb)</th>
-                      <th className="p-3 border-r border-[#141414]/10 text-right">Chg</th>
-                      <th className="p-3 border-r border-[#141414]/10 text-right">%Chg</th>
-                      <th className="p-3 border-r border-[#141414]/10 text-right">Open</th>
-                      <th className="p-3 border-r border-[#141414]/10 text-right">High</th>
-                      <th className="p-3 border-r border-[#141414]/10 text-right">Low</th>
-                      <th className="p-3 border-r border-[#141414]/10 text-right">Prev Close</th>
-                      <th className="p-3">Trade Time</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#141414]/10">
-                    {liveSugar.contracts.map((q: any) => {
-                      const chg = Number(q.netChange || 0);
-                      return (
-                        <tr key={q.symbol} className="hover:bg-[#F9F9F9] transition-colors">
-                          <td className="p-3 text-xs font-bold border-r border-[#141414]/10">{q.name || q.symbol} <span className="font-mono opacity-50">{q.symbol}</span></td>
-                          <td className="p-3 text-xs font-mono font-bold text-right border-r border-[#141414]/10">{fmtN(Number(q.lastPrice ?? 0), 2)}</td>
-                          <td className={`p-3 text-xs font-mono text-right border-r border-[#141414]/10 ${chg > 0 ? 'text-emerald-700' : chg < 0 ? 'text-red-700' : ''}`}>{chg > 0 ? '+' : ''}{fmtN(chg, 2)}</td>
-                          <td className={`p-3 text-xs font-mono text-right border-r border-[#141414]/10 ${chg > 0 ? 'text-emerald-700' : chg < 0 ? 'text-red-700' : ''}`}>{q.percentChange != null ? `${fmtN(Number(q.percentChange), 2)}%` : '—'}</td>
-                          <td className="p-3 text-xs font-mono text-right border-r border-[#141414]/10">{q.open != null ? fmtN(Number(q.open), 2) : '—'}</td>
-                          <td className="p-3 text-xs font-mono text-right border-r border-[#141414]/10">{q.high != null ? fmtN(Number(q.high), 2) : '—'}</td>
-                          <td className="p-3 text-xs font-mono text-right border-r border-[#141414]/10">{q.low != null ? fmtN(Number(q.low), 2) : '—'}</td>
-                          <td className="p-3 text-xs font-mono text-right border-r border-[#141414]/10">{q.previousClose != null ? fmtN(Number(q.previousClose), 2) : '—'}</td>
-                          <td className="p-3 text-xs">{q.tradeTimestamp ? new Date(q.tradeTimestamp).toLocaleString() : '—'}</td>
-                        </tr>
-                      );
-                    })}
-                    {liveSugar.contracts.length === 0 && (
-                      <tr><td colSpan={9} className="p-4 text-center text-xs opacity-50 italic">No SB contracts returned.</td></tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-          )}
+          {/* ── LIVE ICE Sugar #11 board — Sales dept only (also on the Dashboard).
+              Loads when a sales user opens this page; no polling. ── */}
+          {isSalesUser && renderLiveSugarBoard()}
 
           {/* ── USD/CAD forward rates (FXEmpire) — Sales dept only ── */}
           {isSalesUser && (
