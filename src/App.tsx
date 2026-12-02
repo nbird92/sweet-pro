@@ -22768,29 +22768,17 @@ export default function App() {
             if (senderEmail) lines.push(senderEmail);
             return lines.join('\n');
           };
-          const openInGmail = () => {
-            const body = buildEmailBody();
-            const to = encodeURIComponent(emailTo);
-            const cc = emailCc ? `&cc=${encodeURIComponent(emailCc)}` : '';
-            const su = encodeURIComponent(emailSubject);
-            const bo = encodeURIComponent(body);
-            window.open(`https://mail.google.com/mail/?view=cm&fs=1&to=${to}${cc}&su=${su}&body=${bo}`, '_blank');
-            setShowEmailQuote(false);
-          };
           return (
-          <div className="fixed inset-0 z-[300] flex items-center-safe justify-center p-6 bg-[#141414]/90 backdrop-blur-md overflow-y-auto">
-            <motion.div
-              initial={{ scale: 0.9, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.9, opacity: 0 }}
-              className="bg-white border border-[#141414] shadow-[4px_4px_0px_0px_rgba(20,20,20,1)] max-w-2xl w-full overflow-hidden max-h-[90vh] flex flex-col"
-            >
-              <div className="bg-[#141414] text-[#E4E3E0] p-4 flex justify-between items-center">
-                <h3 className="text-xs font-bold uppercase tracking-widest flex items-center gap-2"><Mail size={16} /> Email Quote</h3>
-                <button onClick={() => setShowEmailQuote(false)} className="hover:opacity-70"><X size={18} /></button>
-              </div>
-              <div className="p-6 space-y-4 overflow-y-auto flex-1">
-                {/* Include Margin Toggle */}
+            <EmailPdfModal
+              title="Email Quote"
+              customers={emailCustomer ? [emailCustomer] : []}
+              defaultTo={emailTo}
+              defaultSubject={emailSubject}
+              body={buildEmailBody()}
+              senderName={user?.displayName || ''}
+              senderEmail={user?.email || ''}
+              onClose={() => setShowEmailQuote(false)}
+              options={(
                 <div className="flex items-center gap-3 pb-3 border-b border-[#141414]/10">
                   <label className="relative inline-flex items-center cursor-pointer">
                     <input type="checkbox" checked={emailIncludeMargin} onChange={() => setEmailIncludeMargin(!emailIncludeMargin)} className="sr-only peer" />
@@ -22802,107 +22790,10 @@ export default function App() {
                     <div className="w-9 h-5 bg-gray-300 peer-focus:outline-none peer-checked:bg-[#141414] rounded-full peer after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-colors peer-checked:after:translate-x-full"></div>
                   </label>
                   <span className="text-[10px] uppercase font-bold opacity-60" title="Show the raw sugar, ocean freight and bulk base price — off shows only the final price(s)">Show Quote Details</span>
+                  <span className="ml-auto text-[9px] opacity-50">Toggling rebuilds the message</span>
                 </div>
-
-                {/* Email Fields */}
-                <div className="space-y-3">
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-60">From</label>
-                    <div className="w-full bg-[#F5F5F5] border border-[#141414]/30 p-2 text-sm text-[#141414]/70">
-                      {senderName}{senderEmail ? ` <${senderEmail}>` : ''}
-                    </div>
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-60">To</label>
-                    <input
-                      type="email"
-                      value={emailTo}
-                      onChange={(e) => setEmailTo(e.target.value)}
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-2 text-sm focus:bg-white transition-colors outline-none"
-                      placeholder="recipient@example.com"
-                    />
-                    {emailCustomer && (emailCustomer.qaContractEmail || emailCustomer.salesContactEmail || emailCustomer.customerServiceEmail || emailCustomer.contactEmail) && (
-                      <div className="flex flex-wrap gap-1 mt-1">
-                        {emailCustomer.contactEmail && (
-                          <button onClick={() => setEmailTo(emailCustomer.contactEmail!)} className="text-[9px] px-2 py-0.5 bg-[#F5F5F5] border border-[#141414]/20 hover:bg-[#141414] hover:text-[#E4E3E0] transition-colors">
-                            Main: {emailCustomer.contactEmail}
-                          </button>
-                        )}
-                        {emailCustomer.qaContractEmail && (
-                          <button onClick={() => setEmailTo(emailCustomer.qaContractEmail!)} className="text-[9px] px-2 py-0.5 bg-[#F5F5F5] border border-[#141414]/20 hover:bg-[#141414] hover:text-[#E4E3E0] transition-colors">
-                            QA: {emailCustomer.qaContractEmail}
-                          </button>
-                        )}
-                        {emailCustomer.salesContactEmail && (
-                          <button onClick={() => setEmailTo(emailCustomer.salesContactEmail!)} className="text-[9px] px-2 py-0.5 bg-[#F5F5F5] border border-[#141414]/20 hover:bg-[#141414] hover:text-[#E4E3E0] transition-colors">
-                            Sales: {emailCustomer.salesContactEmail}
-                          </button>
-                        )}
-                        {emailCustomer.customerServiceEmail && (
-                          <button onClick={() => setEmailTo(emailCustomer.customerServiceEmail!)} className="text-[9px] px-2 py-0.5 bg-[#F5F5F5] border border-[#141414]/20 hover:bg-[#141414] hover:text-[#E4E3E0] transition-colors">
-                            CS: {emailCustomer.customerServiceEmail}
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-60">CC</label>
-                    <input
-                      type="email"
-                      value={emailCc}
-                      onChange={(e) => setEmailCc(e.target.value)}
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-2 text-sm focus:bg-white transition-colors outline-none"
-                      placeholder="cc@example.com"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-60">Subject</label>
-                    <input
-                      type="text"
-                      value={emailSubject}
-                      onChange={(e) => setEmailSubject(e.target.value)}
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-2 text-sm focus:bg-white transition-colors outline-none"
-                    />
-                  </div>
-                </div>
-
-                {/* Email Body Preview */}
-                <div className="space-y-1">
-                  <label className="text-[10px] uppercase font-bold opacity-60">Email Body Preview</label>
-                  <div className="bg-white border border-[#141414] p-4 text-xs font-mono whitespace-pre-wrap leading-relaxed max-h-[300px] overflow-y-auto">
-                    {buildEmailBody()}
-                  </div>
-                </div>
-              </div>
-
-              {/* Actions */}
-              <div className="p-4 border-t border-[#141414]/10 flex gap-3">
-                <button
-                  onClick={openInGmail}
-                  disabled={!emailTo}
-                  className="flex-1 py-3 bg-[#141414] text-[#E4E3E0] font-bold text-xs uppercase hover:bg-opacity-80 transition-colors flex items-center-safe justify-center gap-2 disabled:opacity-50"
-                >
-                  <Send size={14} /> Send via Gmail
-                </button>
-                <button
-                  onClick={() => {
-                    navigator.clipboard.writeText(buildEmailBody());
-                    alert('Email body copied to clipboard!');
-                  }}
-                  className="px-6 py-3 border border-[#141414] font-bold text-xs uppercase hover:bg-[#141414] hover:text-[#E4E3E0] transition-colors"
-                >
-                  Copy Body
-                </button>
-                <button
-                  onClick={() => setShowEmailQuote(false)}
-                  className="px-6 py-3 border border-[#141414] font-bold text-xs uppercase hover:bg-[#141414] hover:text-[#E4E3E0] transition-colors"
-                >
-                  Cancel
-                </button>
-              </div>
-            </motion.div>
-          </div>
+              )}
+            />
           );
         })()}
 

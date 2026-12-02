@@ -1,10 +1,11 @@
-// "Send to Customer" email menu for a generated PDF — the same look and
-// behaviour as the Email Customer Report menu (ReportsPage): From (the signed-in
-// user), To defaulting to the customer's Sales Contact address(es) (else the
-// main contact email), quick-pick chips for every contact address on the
-// customer card, CC, Subject, Message, the PDF attached, and the send result.
+// "Send to Customer" email menu — the same look and behaviour as the Email
+// Customer Report menu (ReportsPage): From (the signed-in user), To defaulting to
+// the customer's Sales Contact address(es) (else the main contact email),
+// quick-pick chips for every contact address on the customer card, CC, Subject,
+// Message, the PDF attached (when there is one), and the send result. Sends from
+// the user's own Gmail (sendGmail). Used for Sales Contracts and quotes.
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Mail, X, FileText, Send } from 'lucide-react';
 import type { Customer } from '../types';
 import { sendEmail, sendGmail } from '../utils/sendEmail';
@@ -12,10 +13,18 @@ import { sendEmail, sendGmail } from '../utils/sendEmail';
 export interface EmailPdfModalProps {
   title: string;                 // e.g. "Email Sales Contract"
   customers: Customer[];         // the customer (or group members) it goes to
-  pdf: { blob: Blob; filename: string };
+  /** The attachment; omit for a plain email (e.g. a quote). */
+  pdf?: { blob: Blob; filename: string };
   defaultSubject: string;
   /** Message body; the sign-off with the sender is appended. */
-  defaultIntro: string[];
+  defaultIntro?: string[];
+  /** The COMPLETE message (used as-is, no sign-off added). When it changes —
+   *  e.g. a quote option is toggled — the message is regenerated. */
+  body?: string;
+  /** Overrides the default To (customer's Sales Contact, else main contact). */
+  defaultTo?: string;
+  /** Extra controls drawn above the address fields (e.g. quote options). */
+  options?: ReactNode;
   senderName?: string;
   senderEmail?: string;
   /** 'gmail' (default): sent from the signed-in user's own Gmail (Sent
@@ -28,7 +37,7 @@ export interface EmailPdfModalProps {
 const splitEmails = (v?: string) => (v || '').split(/[,;]+/).map(x => x.trim()).filter(Boolean);
 const uniq = (xs: string[]) => [...new Map(xs.map(x => [x.toLowerCase(), x])).values()];
 
-export default function EmailPdfModal({ title, customers, pdf, defaultSubject, defaultIntro, senderName, senderEmail, via = 'gmail', onClose, onSent }: EmailPdfModalProps) {
+export default function EmailPdfModal({ title, customers, pdf, defaultSubject, defaultIntro, body: fullBody, defaultTo, options, senderName, senderEmail, via = 'gmail', onClose, onSent }: EmailPdfModalProps) {
   const [to, setTo] = useState('');
   const [cc, setCc] = useState('');
   const [subject, setSubject] = useState('');
@@ -40,13 +49,18 @@ export default function EmailPdfModal({ title, customers, pdf, defaultSubject, d
     // Default To: every Sales Contact address on the customer card(s); else the
     // main contact email.
     const sales = uniq(customers.flatMap(m => splitEmails(m.salesContactEmail)));
-    setTo((sales.length ? sales : uniq(customers.flatMap(m => splitEmails(m.contactEmail)))).join(', '));
+    setTo(defaultTo !== undefined ? defaultTo : (sales.length ? sales : uniq(customers.flatMap(m => splitEmails(m.contactEmail)))).join(', '));
     setCc('');
     setSubject(defaultSubject);
-    setBody([...defaultIntro, '', 'Best regards,', senderName || 'Sucro Canada', ...(senderEmail ? [senderEmail] : [])].join('\n'));
+    setBody(fullBody !== undefined ? fullBody
+      : [...(defaultIntro || []), '', 'Best regards,', senderName || 'Sucro Canada', ...(senderEmail ? [senderEmail] : [])].join('\n'));
     setResult(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pdf.filename]);
+  }, [pdf?.filename ?? title]);
+  // A supplied full message follows its source (quote options toggled).
+  useEffect(() => {
+    if (fullBody !== undefined) setBody(fullBody);
+  }, [fullBody]);
 
   // One quick-pick chip per address (a card field can hold several; a group
   // offers every member's addresses).
@@ -69,8 +83,7 @@ export default function EmailPdfModal({ title, customers, pdf, defaultSubject, d
         cc: splitEmails(cc),
         subject: subject || defaultSubject,
         html: `<div style="font-family:Arial,sans-serif;font-size:14px;white-space:pre-wrap">${esc(body)}</div>`,
-        attachment: pdf.blob,
-        attachmentFilename: pdf.filename,
+        ...(pdf ? { attachment: pdf.blob, attachmentFilename: pdf.filename } : {}),
         ...(senderName ? { fromName: senderName } : {}),
       };
       const res = via === 'gmail'
@@ -98,6 +111,7 @@ export default function EmailPdfModal({ title, customers, pdf, defaultSubject, d
           <button onClick={onClose} className="hover:opacity-70"><X size={18} /></button>
         </div>
         <div className="p-6 space-y-3 overflow-y-auto flex-1">
+          {options}
           <div className="space-y-1">
             <label className="text-[10px] uppercase font-bold opacity-60">From</label>
             <div className="w-full bg-[#F5F5F5] border border-[#141414]/30 p-2 text-sm text-[#141414]/70">
@@ -156,11 +170,13 @@ export default function EmailPdfModal({ title, customers, pdf, defaultSubject, d
               className="w-full bg-white border border-[#141414] p-3 text-xs font-mono leading-relaxed outline-none"
             />
           </div>
-          <div className="flex items-center gap-2 border border-[#141414]/15 bg-[#F5F5F5] px-3 py-2 text-xs">
-            <FileText size={14} className="text-red-600" />
-            <span className="font-mono">{pdf.filename}</span>
-            <span className="opacity-50">· attached</span>
-          </div>
+          {pdf && (
+            <div className="flex items-center gap-2 border border-[#141414]/15 bg-[#F5F5F5] px-3 py-2 text-xs">
+              <FileText size={14} className="text-red-600" />
+              <span className="font-mono">{pdf.filename}</span>
+              <span className="opacity-50">· attached</span>
+            </div>
+          )}
           {result && (
             <div className={`text-xs border-l-2 pl-3 py-1 ${result.ok ? 'border-emerald-600 text-emerald-700' : 'border-red-500 text-red-700'}`}>
               {result.message}
