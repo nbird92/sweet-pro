@@ -81,7 +81,7 @@ import type { ProFormaData } from './proFormaPdf';
 import { generateBolPdf } from './bolPdf';
 import { generateCoaPdf, isLiquidSugar, resolveCoaSugarType } from './coaPdf';
 import { generateDocumentPackagePdf } from './documentPackagePdf';
-import { sendEmail, idempotencyKey } from './utils/sendEmail';
+import { sendGmail, idempotencyKey } from './utils/sendEmail';
 import type { EmailDocumentType, CustomerImportRules } from './types';
 // Full-page components are code-split (React.lazy) so their code loads only when
 // the page is first opened, shrinking the initial bundle. Rendered inside one
@@ -6285,17 +6285,21 @@ export default function App() {
     };
     setEmailLog(prev => [initial, ...prev]);
 
-    const result = await sendEmail({
-      to: [params.recipientTo],
-      cc: ccList.length ? ccList : undefined,
-      subject: params.subject,
+    // Sent FROM THE SIGNED-IN USER'S OWN GMAIL with their permission (sendGmail),
+    // not Resend, whose test sender only reaches the account owner. Test mode
+    // still reroutes to the test address (no CC), with the real recipient in the
+    // subject. An automatic send whose Google approval has expired may have its
+    // Google window blocked by the browser: it fails with that message and can be
+    // resent from the Email Center with one click.
+    const testTo = emailSettings.testMode ? (emailSettings.testAddress || '').trim() : '';
+    const result = await sendGmail({
+      to: testTo ? [testTo] : [params.recipientTo],
+      cc: testTo ? undefined : (ccList.length ? ccList : undefined),
+      subject: testTo ? `[TEST → ${params.recipientTo}] ${params.subject}` : params.subject,
       html: params.html,
       attachment: params.pdfBlob,
       attachmentFilename: params.filename,
-      testMode: !!emailSettings.testMode,
-      testAddress: emailSettings.testAddress,
-      fromName: emailSettings.fromName || undefined,
-      fromAddress: emailSettings.fromAddress?.trim() || undefined,
+      fromName: user?.displayName || emailSettings.fromName || undefined,
       replyTo: emailSettings.replyToAddress?.trim() || undefined,
     });
 
@@ -19389,7 +19393,8 @@ export default function App() {
         setStockEmailSending(true);
         setStockEmailStatus(null);
         try {
-          const res = await sendEmail({ to, subject: stockEmailSubject || 'Stock Requests', html: buildStockEmailHtml() });
+          // From the user's own Gmail (sendGmail), like every other email in the app.
+          const res = await sendGmail({ to, subject: stockEmailSubject || 'Stock Requests', html: buildStockEmailHtml(), ...(user?.displayName ? { fromName: user.displayName } : {}) });
           if (res.success) { setStockEmailStatus(`Sent to ${(res.actualTo || to).join(', ')} ✓`); }
           else { setStockEmailStatus(res.error || 'Send failed.'); }
         } catch (e) {

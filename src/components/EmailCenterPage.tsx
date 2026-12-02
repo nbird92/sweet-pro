@@ -972,13 +972,13 @@ export default function EmailCenterPage({ timeZone, requestToLocal, showApptTime
               <Field label="Test address" hint="Where test-mode sends go (e.g. your own inbox).">
                 <input type="email" value={emailSettings.testAddress} onChange={e => setSettings({ testAddress: e.target.value })} placeholder="you@sucrocanada.com" className="w-full border border-[#141414] bg-[#F5F5F5] p-2 text-sm" />
               </Field>
-              <Field label="From name" hint="Shown to the recipient as the sender's name.">
+              <Field label="Sender" hint="Every email (BOL, COA, order confirmation, invoice, quote, contract, sales report, stock request) is sent from the signed-in person's own Gmail: their address, their Sent folder. The first send asks them to allow it in a Google window.">
+                <div className="w-full border border-[#141414]/30 bg-[#F5F5F5] p-2 text-sm text-[#141414]/70">Each person’s own Gmail</div>
+              </Field>
+              <Field label="From name (fallback)" hint="Used only when the sender's Google account has no name.">
                 <input value={emailSettings.fromName} onChange={e => setSettings({ fromName: e.target.value })} className="w-full border border-[#141414] bg-[#F5F5F5] p-2 text-sm" />
               </Field>
-              <Field label="From address" hint="Overrides the server's EMAIL_FROM_ADDRESS env var. Leave blank to fall back to that env var (or Resend's onboarding@resend.dev tester if no env var is set). MUST be a verified sender on your Resend account — unverified domains are rejected with a validation_error.">
-                <input value={emailSettings.fromAddress || ''} onChange={e => setSettings({ fromAddress: e.target.value })} placeholder="onboarding@resend.dev" className="w-full border border-[#141414] bg-[#F5F5F5] p-2 text-sm" />
-              </Field>
-              <Field label="Reply-to address" hint="Where customer replies land. Leave blank to default to the From address.">
+              <Field label="Reply-to address" hint="Leave blank so replies go to the person who sent the email; set it to route replies to a shared inbox instead.">
                 <input value={emailSettings.replyToAddress || ''} onChange={e => setSettings({ replyToAddress: e.target.value })} className="w-full border border-[#141414] bg-[#F5F5F5] p-2 text-sm" />
               </Field>
               <Field label="Internal CC (comma-separated)" hint="Always CC these addresses on every outbound email. Used for internal audit / sales visibility.">
