@@ -8002,6 +8002,9 @@ export default function App() {
     }
   }, [user]);
   const [showContractConfirm, setShowContractConfirm] = useState(false);
+  // "Create & Email Valuation Team" — asks the trading team to book / hedge the
+  // contract in ITAS, then creates it.
+  const [showValuationEmail, setShowValuationEmail] = useState(false);
   const [showEmailQuote, setShowEmailQuote] = useState(false);
   const [emailIncludeMargin, setEmailIncludeMargin] = useState(false);
   // Email Quote: show the build-up (raw sugar, ocean freight, bulk base price)
@@ -13375,7 +13378,10 @@ export default function App() {
     return { orders: chOrders.length, invoices: chInvoices.length, transfers: chTransfers.length };
   };
 
-  const createContract = () => {
+  /** Why the quote can't become a contract right now (null = it can). Checked
+   *  before "Create & Email Valuation Team" sends anything, so the team is never
+   *  asked to book a contract that then fails to save. */
+  const contractCreateBlocker = (): string | null => {
     // DURABILITY GATE. saveNow (and every other writer) no-ops until `lastSynced`
     // is set, because before the authoritative load lands the arrays still hold
     // demo seeds and a write would clobber real records. If we let the modal
@@ -13383,11 +13389,17 @@ export default function App() {
     // refresh — exactly the "created a contract, it was lost" report. Refuse
     // loudly instead of pretending it saved.
     if (!user || !lastSynced) {
-      setErrorBox("The app hasn't finished syncing with the server yet, so it's read-only right now and this contract could NOT be saved. Wait for the sync status to show a recent sync (reload if it's stuck), then create the contract again so it's stored to Firestore.");
-      return;
+      return "The app hasn't finished syncing with the server yet, so it's read-only right now and this contract could NOT be saved. Wait for the sync status to show a recent sync (reload if it's stuck), then create the contract again so it's stored to Firestore.";
     }
     if (selectedQuoteLead) {
-      setErrorBox(`${customer} is a sales lead, not a customer yet. Add them on the Customers page first, then create the contract.`);
+      return `${customer} is a sales lead, not a customer yet. Add them on the Customers page first, then create the contract.`;
+    }
+    return null;
+  };
+  const createContract = () => {
+    const blocked = contractCreateBlocker();
+    if (blocked) {
+      setErrorBox(blocked);
       return;
     }
     const selectedSku = skus.find(s => s.id === selectedSkuId) || skus[0];
@@ -22691,6 +22703,17 @@ export default function App() {
                     <CheckCircle2 size={16} /> Confirm &amp; Create
                   </button>
                   <button
+                    onClick={() => {
+                      const blocked = contractCreateBlocker();
+                      if (blocked) { setErrorBox(blocked); return; }
+                      setShowValuationEmail(true);
+                    }}
+                    title="Email the valuation team to book / hedge this contract in ITAS, then create it"
+                    className="flex-1 py-4 border border-[#141414] bg-white font-bold text-xs uppercase hover:bg-[#141414] hover:text-[#E4E3E0] transition-colors flex items-center-safe justify-center gap-2"
+                  >
+                    <Mail size={16} /> Create &amp; Email Valuation Team
+                  </button>
+                  <button
                     onClick={() => setShowContractConfirm(false)}
                     className="flex-1 py-4 border border-[#141414] font-bold text-xs uppercase hover:bg-[#141414] hover:text-[#E4E3E0] transition-colors"
                   >
@@ -22700,6 +22723,58 @@ export default function App() {
               </div>
             </motion.div>
           </div>
+          );
+        })()}
+
+        {showContractConfirm && showValuationEmail && (() => {
+          const vCustomer = customers.find(c => c.name === customer);
+          const itasName = (vCustomer?.itasCustomerName || (vCustomer ? itasNamesOf(vCustomer)[0] : '') || '').trim();
+          const vSku = skus.find(s => s.id === selectedSkuId) || skus[0];
+          const vProducts = calculations.productPrices.filter(pp => pp.key);
+          const productText = vProducts.length
+            ? vProducts.map(pp => pp.label).join('; ')
+            : ((vSku?.id && productToName(vSku)) || vSku?.productLongForm || vSku?.shortForm || vSku?.name || '');
+          const period = config.contractStartDate || config.contractEndDate
+            ? `${config.contractStartDate || 'TBD'} to ${config.contractEndDate || 'TBD'}`
+            : 'TBD';
+          const senderName = user?.displayName || '';
+          const senderEmail = user?.email || '';
+          const VAL_KEY = 'sweetpro.valuationTeamEmail';
+          let lastTo = '';
+          try { lastTo = localStorage.getItem(VAL_KEY) || ''; } catch { /* storage unavailable */ }
+          const body = [
+            'Dear Valuation Team,',
+            '',
+            `Please book the following contract for ${customer}${itasName ? ` (${itasName})` : ''}.`,
+            '',
+            `Volume: ${config.volumeMt} MT`,
+            `Period: ${period}`,
+            `Product: ${productText || '—'}`,
+            `Origin: ${config.origin || '—'}`,
+            `Currency: ${config.currency || '—'}`,
+            '',
+            'Best regards,',
+            senderName || 'Sucro Canada',
+            ...(senderEmail ? [senderEmail] : []),
+          ].join('\n');
+          return (
+            <EmailPdfModal
+              title="Email Valuation Team"
+              customers={[]}
+              defaultTo={lastTo}
+              defaultSubject={`Book Contract - ${customer}${itasName ? ` (${itasName})` : ''} - ${config.volumeMt} MT`}
+              body={body}
+              sendLabel="Email & Create Contract"
+              senderName={senderName}
+              senderEmail={senderEmail}
+              onClose={() => setShowValuationEmail(false)}
+              onSent={(to) => {
+                // Remember the team's address for next time (this browser only).
+                try { localStorage.setItem(VAL_KEY, to.join(', ')); } catch { /* storage unavailable */ }
+                setShowValuationEmail(false);
+                createContract();
+              }}
+            />
           );
         })()}
 

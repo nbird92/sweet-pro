@@ -25,6 +25,8 @@ export interface EmailPdfModalProps {
   defaultTo?: string;
   /** Extra controls drawn above the address fields (e.g. quote options). */
   options?: ReactNode;
+  /** Send button text (default "Send"). */
+  sendLabel?: string;
   senderName?: string;
   senderEmail?: string;
   /** 'gmail' (default): sent from the signed-in user's own Gmail (Sent
@@ -37,7 +39,7 @@ export interface EmailPdfModalProps {
 const splitEmails = (v?: string) => (v || '').split(/[,;]+/).map(x => x.trim()).filter(Boolean);
 const uniq = (xs: string[]) => [...new Map(xs.map(x => [x.toLowerCase(), x])).values()];
 
-export default function EmailPdfModal({ title, customers, pdf, defaultSubject, defaultIntro, body: fullBody, defaultTo, options, senderName, senderEmail, via = 'gmail', onClose, onSent }: EmailPdfModalProps) {
+export default function EmailPdfModal({ title, customers, pdf, defaultSubject, defaultIntro, body: fullBody, defaultTo, options, sendLabel, senderName, senderEmail, via = 'gmail', onClose, onSent }: EmailPdfModalProps) {
   const [to, setTo] = useState('');
   const [cc, setCc] = useState('');
   const [subject, setSubject] = useState('');
@@ -189,7 +191,7 @@ export default function EmailPdfModal({ title, customers, pdf, defaultSubject, d
             disabled={sending || !to.trim()}
             className="flex-1 py-3 bg-[#141414] text-[#E4E3E0] font-bold text-xs uppercase hover:bg-opacity-80 transition-colors flex items-center-safe justify-center gap-2 disabled:opacity-50"
           >
-            <Send size={14} /> {sending ? 'Sending…' : 'Send'}
+            <Send size={14} /> {sending ? 'Sending…' : (sendLabel || 'Send')}
           </button>
           <button
             onClick={onClose}
