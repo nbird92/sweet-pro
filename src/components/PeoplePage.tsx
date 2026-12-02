@@ -1,9 +1,9 @@
 import { useState } from 'react';
-import { Person, Location, PERMISSION_GROUPS, Department, BUILTIN_DEPARTMENTS } from '../types';
-import { Plus, Users, Building2 } from 'lucide-react';
+import { Person, Location, PERMISSION_GROUPS, Department, REQUIRED_DEPARTMENTS } from '../types';
+import { Plus, Users, Building2, Trash2 } from 'lucide-react';
 import PageBanner from './PageBanner';
 import { PageToolbar } from './PageShell';
-import DataTable from './DataTable';
+import DataTable, { RowAction } from './DataTable';
 import DetailModal, { DetailRow, DetailField } from './DetailModal';
 import type { SheetSpec } from '../utils/exportExcel';
 import PermissionsTable from './PermissionsTable';
@@ -46,15 +46,16 @@ function SearchInput({ value, onChange, placeholder }: SearchInputProps) {
   );
 }
 
-const isBuiltinDepartment = (name?: string) => (BUILTIN_DEPARTMENTS as readonly string[]).includes((name || '').trim());
+/** Departments app features depend on — names fixed, never deleted. */
+const isRequiredDepartment = (name?: string) => (REQUIRED_DEPARTMENTS as readonly string[]).includes((name || '').trim());
 const titleCase = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-const emptyPerson = (): Person => ({
+const emptyPerson = (department: string): Person => ({
   id: `PERSON-${Date.now()}`,
   name: '',
   email: '',
   phone: '',
-  department: 'operations',
+  department,
   salespersonNumber: '',
   position: '',
   defaultLocation: '',
@@ -92,7 +93,19 @@ export default function PeoplePage({
   const managerName = (id?: string) => people.find(p => p.id === id)?.name || '';
   const deptNameTaken = !!deptDraft && departments.some(d => d.id !== deptDraft.id && d.name.trim().toLowerCase() === deptDraft.name.trim().toLowerCase());
   const canSaveDept = !!deptDraft && !!deptDraft.name.trim() && !deptNameTaken;
-  const deptBuiltin = !!deptDraft && deptMode !== 'add' && isBuiltinDepartment(deptOriginalName);
+  const deptBuiltin = !!deptDraft && deptMode !== 'add' && isRequiredDepartment(deptOriginalName);
+  /** Why a department can't be deleted (null = it can). */
+  const deptDeleteBlocker = (d: Department): string | null => {
+    if (isRequiredDepartment(d.name)) return 'Required by app features — it can\'t be deleted.';
+    const n = peopleIn(d.name).length;
+    if (n) return `${n} ${n === 1 ? 'person is' : 'people are'} in this department — move them to another department first.`;
+    return null;
+  };
+  const confirmDeleteDept = (d: Department) => {
+    const blocked = deptDeleteBlocker(d);
+    if (blocked) { window.alert(blocked); return; }
+    if (window.confirm(`Delete the ${d.name} department? This cannot be undone.`)) onDeleteDepartment(d.id);
+  };
 
   const filteredPeople = people.filter(p =>
     p.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -130,7 +143,7 @@ export default function PeoplePage({
         exportFileName="People"
       >
         <button
-          onClick={() => { setPersonDraft(emptyPerson()); setPersonMode('add'); }}
+          onClick={() => { setPersonDraft(emptyPerson(departmentNames.includes('operations') ? 'operations' : (departmentNames[0] || ''))); setPersonMode('add'); }}
           className="px-3 py-1.5 bg-white/10 text-[#E4E3E0] text-[10px] font-bold uppercase hover:bg-white/20 transition-colors flex items-center gap-2"
         >
           <Plus size={12} /> Add Person
@@ -315,9 +328,15 @@ export default function PeoplePage({
             { key: 'teamEmail', label: 'Team Email', render: (d) => d.teamEmail || '-' },
             { key: 'managerId', label: 'Manager', sortValue: (d) => managerName(d.managerId), render: (d) => managerName(d.managerId) || '-' },
             { key: 'people', label: 'People', align: 'right', mono: true, sortValue: (d) => peopleIn(d.name).length, render: (d) => String(peopleIn(d.name).length) },
-            { key: 'type', label: 'Type', sortValue: (d) => (isBuiltinDepartment(d.name) ? 0 : 1), render: (d) => (isBuiltinDepartment(d.name) ? 'Built-in' : 'Custom') },
+            { key: 'type', label: 'Type', sortValue: (d) => (isRequiredDepartment(d.name) ? 0 : 1), render: (d) => (isRequiredDepartment(d.name) ? 'Required' : 'Optional') },
           ]}
           rows={departments}
+          rowActions={(d) => {
+            const blocked = deptDeleteBlocker(d);
+            return blocked
+              ? <span title={blocked} className="inline-block p-1 opacity-25 cursor-not-allowed"><Trash2 size={13} /></span>
+              : <RowAction icon={<Trash2 size={13} />} title={`Delete the ${d.name} department`} tone="danger" onClick={() => confirmDeleteDept(d)} />;
+          }}
           getRowKey={(d) => d.id}
           onRowClick={(d) => { setDeptDraft({ ...d }); setDeptOriginalName(d.name); setDeptMode('view'); }}
           onAdd={() => { setDeptDraft({ id: `DEPT-${Date.now()}`, name: '' }); setDeptOriginalName(''); setDeptMode('add'); }}
@@ -339,7 +358,7 @@ export default function PeoplePage({
           onSaveDepartment(deptDraft, deptMode === 'add' ? undefined : deptOriginalName);
           setDeptDraft(null);
         }}
-        onDelete={deptDraft && deptMode !== 'add' && !isBuiltinDepartment(deptOriginalName) && peopleIn(deptOriginalName).length === 0
+        onDelete={deptDraft && deptMode !== 'add' && !deptDeleteBlocker({ ...deptDraft, name: deptOriginalName })
           ? () => { onDeleteDepartment(deptDraft.id); setDeptDraft(null); }
           : undefined}
         deleteConfirmMessage={deptDraft ? `Delete the ${deptDraft.name || 'this'} department? This cannot be undone.` : undefined}
@@ -353,9 +372,9 @@ export default function PeoplePage({
               <DetailRow label="Team Email" value={deptDraft.teamEmail} />
               <DetailRow label="Manager" value={managerName(deptDraft.managerId)} />
               <DetailRow label="People" value={peopleIn(deptDraft.name).map(p => p.name).join(', ') || '—'} />
-              <DetailRow label="Type" value={isBuiltinDepartment(deptDraft.name) ? 'Built-in (used by app features — name fixed, cannot be deleted)' : 'Custom'} />
-              {!isBuiltinDepartment(deptDraft.name) && peopleIn(deptDraft.name).length > 0 && (
-                <div className="text-[10px] opacity-60">Move its {peopleIn(deptDraft.name).length} people to another department before deleting it.</div>
+              <DetailRow label="Type" value={isRequiredDepartment(deptDraft.name) ? 'Required (used by app features — name fixed, cannot be deleted)' : 'Optional'} />
+              {deptDeleteBlocker(deptDraft) && !isRequiredDepartment(deptDraft.name) && (
+                <div className="text-[10px] opacity-60">{deptDeleteBlocker(deptDraft)}</div>
               )}
             </>
           ) : (
@@ -370,7 +389,7 @@ export default function PeoplePage({
                     className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm outline-none focus:bg-white disabled:opacity-60"
                     placeholder="e.g. Finance"
                   />
-                  {deptBuiltin && <div className="text-[10px] opacity-60 mt-1">Built-in department — the name is used by app features and can't change.</div>}
+                  {deptBuiltin && <div className="text-[10px] opacity-60 mt-1">Required department — the name is used by app features and can't change.</div>}
                   {deptNameTaken && <div className="text-[10px] text-red-600 mt-1">A department with this name already exists.</div>}
                   {!deptBuiltin && deptMode === 'edit' && deptOriginalName && deptDraft.name.trim() && deptDraft.name.trim() !== deptOriginalName && peopleIn(deptOriginalName).length > 0 && (
                     <div className="text-[10px] text-amber-700 mt-1">Its {peopleIn(deptOriginalName).length} people move to the new name.</div>

@@ -203,10 +203,13 @@ export interface CustomerImportRules {
   updatedAt?: string;
 }
 
-/** The departments app features depend on (sales → live market data, QA → QA
- *  reps, customer service → CSRs …). Always present; names fixed. */
+/** The departments the Departments table starts with (seeded once, on an empty
+ *  table). Apart from the REQUIRED ones they can be renamed or deleted. */
 export const BUILTIN_DEPARTMENTS = ['sales', 'operations', 'logistics', 'customer service', 'QA', 'trading'] as const;
 export type BuiltinDepartment = typeof BUILTIN_DEPARTMENTS[number];
+/** Departments app features depend on (sales → live market data, QA → QA reps,
+ *  customer service → CSRs): always available, names fixed, never deleted. */
+export const REQUIRED_DEPARTMENTS = ['sales', 'QA', 'customer service'] as const;
 
 /** A row of the People page's Departments table (collection `departments`).
  *  `name` is the value stored on Person.department. */

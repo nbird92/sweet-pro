@@ -23,6 +23,8 @@ export interface EmailPdfModalProps {
   body?: string;
   /** Overrides the default To (customer's Sales Contact, else main contact). */
   defaultTo?: string;
+  /** Pre-filled CC (default empty). */
+  defaultCc?: string;
   /** Extra controls drawn above the address fields (e.g. quote options). */
   options?: ReactNode;
   /** Send button text (default "Send"). */
@@ -39,7 +41,7 @@ export interface EmailPdfModalProps {
 const splitEmails = (v?: string) => (v || '').split(/[,;]+/).map(x => x.trim()).filter(Boolean);
 const uniq = (xs: string[]) => [...new Map(xs.map(x => [x.toLowerCase(), x])).values()];
 
-export default function EmailPdfModal({ title, customers, pdf, defaultSubject, defaultIntro, body: fullBody, defaultTo, options, sendLabel, senderName, senderEmail, via = 'gmail', onClose, onSent }: EmailPdfModalProps) {
+export default function EmailPdfModal({ title, customers, pdf, defaultSubject, defaultIntro, body: fullBody, defaultTo, defaultCc, options, sendLabel, senderName, senderEmail, via = 'gmail', onClose, onSent }: EmailPdfModalProps) {
   const [to, setTo] = useState('');
   const [cc, setCc] = useState('');
   const [subject, setSubject] = useState('');
@@ -52,7 +54,7 @@ export default function EmailPdfModal({ title, customers, pdf, defaultSubject, d
     // main contact email.
     const sales = uniq(customers.flatMap(m => splitEmails(m.salesContactEmail)));
     setTo(defaultTo !== undefined ? defaultTo : (sales.length ? sales : uniq(customers.flatMap(m => splitEmails(m.contactEmail)))).join(', '));
-    setCc('');
+    setCc(defaultCc || '');
     setSubject(defaultSubject);
     setBody(fullBody !== undefined ? fullBody
       : [...(defaultIntro || []), '', 'Best regards,', senderName || 'Sucro Canada', ...(senderEmail ? [senderEmail] : [])].join('\n'));

@@ -91,7 +91,7 @@ const ReturnOrdersPage = lazy(() => import('./components/ReturnOrdersPage'));
 import DataTable, { RowAction, ColumnOrderContext, type ColumnOrderStore, ColumnVisibilityContext, type ColumnVisibilityStore } from './components/DataTable';
 import DetailModal, { DetailRow, DetailField } from './components/DetailModal';
 import CustomerSummaryModal from './components/CustomerSummaryModal';
-import { CommodityConfig, INITIAL_SKUS, INITIAL_EMAIL_SETTINGS, EmailLog, EmailSettings, ReturnOrder, CustomerGroup, SKU, Customer, SupplyChainComponent, FreightRate, Contract, ContractLine, Shipment, Carrier, CarrierCharge, Location, Transfer, TransferLeg, Invoice, DemurrageInvoice, ProductGroup, Order, OrderLineItem, Conference, Person, QAProduct, QADocument, FuelSurcharge, Vendor, ChepPalletMovement, SalesLead, SalesLeadFollowUp, QATemplate, SampleRequest, SampleRequestFollowUp, SugarType, LotCode, FiscalYear, CustomerForecast, SavedQuote, PackagingFormat, NamingFormula, ShipToLocation, ShippingTerm, Department, BUILTIN_DEPARTMENTS, PoImportLogEntry, PoAmendment, PoPendingImport, InboxFeedItem, InboxTriage, TollingFee, MONTH_TERMINALS } from './types';
+import { CommodityConfig, INITIAL_SKUS, INITIAL_EMAIL_SETTINGS, EmailLog, EmailSettings, ReturnOrder, CustomerGroup, SKU, Customer, SupplyChainComponent, FreightRate, Contract, ContractLine, Shipment, Carrier, CarrierCharge, Location, Transfer, TransferLeg, Invoice, DemurrageInvoice, ProductGroup, Order, OrderLineItem, Conference, Person, QAProduct, QADocument, FuelSurcharge, Vendor, ChepPalletMovement, SalesLead, SalesLeadFollowUp, QATemplate, SampleRequest, SampleRequestFollowUp, SugarType, LotCode, FiscalYear, CustomerForecast, SavedQuote, PackagingFormat, NamingFormula, ShipToLocation, ShippingTerm, Department, BUILTIN_DEPARTMENTS, REQUIRED_DEPARTMENTS, PoImportLogEntry, PoAmendment, PoPendingImport, InboxFeedItem, InboxTriage, TollingFee, MONTH_TERMINALS } from './types';
 const ConferencesPage = lazy(() => import('./components/ConferencesPage'));
 const PeoplePage = lazy(() => import('./components/PeoplePage'));
 const QualityAssurancePage = lazy(() => import('./components/QualityAssurancePage'));
@@ -9841,19 +9841,22 @@ export default function App() {
     const out: string[] = [];
     const seen = new Set<string>();
     const add = (n?: string) => { const t = (n || '').trim(); if (t && !seen.has(t.toLowerCase())) { seen.add(t.toLowerCase()); out.push(t); } };
-    BUILTIN_DEPARTMENTS.forEach(add);
+    REQUIRED_DEPARTMENTS.forEach(add);
     departments.forEach(d => add(d.name));
     people.forEach(p => add(p.department));
     return out;
   }, [departments, people]);
-  // Seed the table once: the built-ins plus any department a person already has.
+  // Seed the table: on an EMPTY table the built-ins plus any department a person
+  // already has; afterwards only the required ones (and a department a person
+  // still carries) are re-added — a department someone deleted stays deleted.
   // Deterministic ids, so two browsers seeding at once write the same docs.
   const departmentsSeeded = useRef(false);
   useEffect(() => {
     if (!user || !lastSynced || departmentsSeeded.current) return;
     departmentsSeeded.current = true;
     const have = new Set(departments.map(d => d.name.trim().toLowerCase()));
-    const missing = departmentNames.filter(n => !have.has(n.toLowerCase()));
+    const wanted: string[] = departments.length === 0 ? [...BUILTIN_DEPARTMENTS, ...departmentNames] : departmentNames;
+    const missing = [...new Set(wanted)].filter(n => !have.has(n.toLowerCase()));
     if (!missing.length) return;
     const seeds: Department[] = missing.map(n => ({ id: `DEPT-${n.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, name: n }));
     setDepartments(prev => [...prev, ...seeds.filter(sd => !prev.some(p => p.id === sd.id))]);
@@ -22807,6 +22810,11 @@ export default function App() {
           const period = config.contractStartDate || config.contractEndDate
             ? `${config.contractStartDate || 'TBD'} to ${config.contractEndDate || 'TBD'}`
             : 'TBD';
+          // CC the Sales VP: the Sales department's manager (People page →
+          // Departments), else ecohen@sucro.ca. Never CC the sender themself.
+          const salesDept = departments.find(d => d.name.trim().toLowerCase() === 'sales');
+          const salesVpEmail = ((salesDept?.managerId && people.find(p => p.id === salesDept.managerId)?.email) || 'ecohen@sucro.ca').trim();
+          const vCc = salesVpEmail && salesVpEmail.toLowerCase() !== (user?.email || '').toLowerCase() ? salesVpEmail : '';
           const senderName = user?.displayName || '';
           const senderEmail = user?.email || '';
           const VAL_KEY = 'sweetpro.valuationTeamEmail';
@@ -22836,7 +22844,8 @@ export default function App() {
               title="Email Valuation Team"
               customers={[]}
               defaultTo={deptTo || lastTo}
-              defaultSubject={`Book Contract - ${customer}${itasName ? ` (${itasName})` : ''} - ${config.volumeMt} MT`}
+              defaultCc={vCc}
+              defaultSubject={`Book Contract - ${customer}${itasName ? ` (${itasName})` : ''} - ${config.volumeMt} MT${period !== 'TBD' ? ` - ${period}` : ''}`}
               body={body}
               sendLabel="Email & Create Contract"
               senderName={senderName}
