@@ -203,12 +203,28 @@ export interface CustomerImportRules {
   updatedAt?: string;
 }
 
+/** The departments app features depend on (sales → live market data, QA → QA
+ *  reps, customer service → CSRs …). Always present; names fixed. */
+export const BUILTIN_DEPARTMENTS = ['sales', 'operations', 'logistics', 'customer service', 'QA', 'trading'] as const;
+export type BuiltinDepartment = typeof BUILTIN_DEPARTMENTS[number];
+
+/** A row of the People page's Departments table (collection `departments`).
+ *  `name` is the value stored on Person.department. */
+export interface Department {
+  id: string;
+  name: string;
+  description?: string;
+  teamEmail?: string;   // the department's shared inbox, e.g. the valuation team
+  managerId?: string;   // Person.id
+}
+
 export interface Person {
   id: string;
   name: string;
   email: string;
   phone?: string;
-  department: 'sales' | 'operations' | 'logistics' | 'customer service' | 'QA' | 'trading';
+  /** A Departments-table name (one of the built-ins or a custom department). */
+  department: BuiltinDepartment | (string & {});
   salespersonNumber?: string;
   position?: string;        // job title, e.g. "Logistics Coordinator"
   /** Location.name — the user's home site: default Shipment Schedule location

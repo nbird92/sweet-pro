@@ -91,7 +91,7 @@ const ReturnOrdersPage = lazy(() => import('./components/ReturnOrdersPage'));
 import DataTable, { RowAction, ColumnOrderContext, type ColumnOrderStore, ColumnVisibilityContext, type ColumnVisibilityStore } from './components/DataTable';
 import DetailModal, { DetailRow, DetailField } from './components/DetailModal';
 import CustomerSummaryModal from './components/CustomerSummaryModal';
-import { CommodityConfig, INITIAL_SKUS, INITIAL_EMAIL_SETTINGS, EmailLog, EmailSettings, ReturnOrder, CustomerGroup, SKU, Customer, SupplyChainComponent, FreightRate, Contract, ContractLine, Shipment, Carrier, CarrierCharge, Location, Transfer, TransferLeg, Invoice, DemurrageInvoice, ProductGroup, Order, OrderLineItem, Conference, Person, QAProduct, QADocument, FuelSurcharge, Vendor, ChepPalletMovement, SalesLead, SalesLeadFollowUp, QATemplate, SampleRequest, SampleRequestFollowUp, SugarType, LotCode, FiscalYear, CustomerForecast, SavedQuote, PackagingFormat, NamingFormula, ShipToLocation, ShippingTerm, PoImportLogEntry, PoAmendment, PoPendingImport, InboxFeedItem, InboxTriage, TollingFee, MONTH_TERMINALS } from './types';
+import { CommodityConfig, INITIAL_SKUS, INITIAL_EMAIL_SETTINGS, EmailLog, EmailSettings, ReturnOrder, CustomerGroup, SKU, Customer, SupplyChainComponent, FreightRate, Contract, ContractLine, Shipment, Carrier, CarrierCharge, Location, Transfer, TransferLeg, Invoice, DemurrageInvoice, ProductGroup, Order, OrderLineItem, Conference, Person, QAProduct, QADocument, FuelSurcharge, Vendor, ChepPalletMovement, SalesLead, SalesLeadFollowUp, QATemplate, SampleRequest, SampleRequestFollowUp, SugarType, LotCode, FiscalYear, CustomerForecast, SavedQuote, PackagingFormat, NamingFormula, ShipToLocation, ShippingTerm, Department, BUILTIN_DEPARTMENTS, PoImportLogEntry, PoAmendment, PoPendingImport, InboxFeedItem, InboxTriage, TollingFee, MONTH_TERMINALS } from './types';
 const ConferencesPage = lazy(() => import('./components/ConferencesPage'));
 const PeoplePage = lazy(() => import('./components/PeoplePage'));
 const QualityAssurancePage = lazy(() => import('./components/QualityAssurancePage'));
@@ -921,6 +921,7 @@ export default function App() {
   const [skus, setSkus] = useState<SKU[]>([]);
   const [supplyChain, setSupplyChain] = useState<SupplyChainComponent[]>([]);
   const [shippingTermsList, setShippingTermsList] = useState<ShippingTerm[]>([]);
+  const [departments, setDepartments] = useState<Department[]>([]);
   // DetailModal state for the standardized Shipping Terms table.
   const [shippingTermDraft, setShippingTermDraft] = useState<ShippingTerm | null>(null);
   const [shippingTermMode, setShippingTermMode] = useState<'view' | 'edit' | 'add'>('view');
@@ -8135,6 +8136,7 @@ export default function App() {
     qatemplates: JSON.stringify([]),
     customergroups: JSON.stringify([]),
     shippingterms: JSON.stringify([]),
+    departments: JSON.stringify([]),
     // Seed these two demo-populated baselines so a FAILED initial load (state
     // still holds the INITIAL_ defaults) doesn't read as "dirty" and push the
     // demo sugar types / naming formulas over real records on the first autosave.
@@ -8643,6 +8645,10 @@ export default function App() {
         setShippingTermsList(data.shippingTerms as ShippingTerm[]);
         lastSyncedData.current.shippingterms = JSON.stringify(data.shippingTerms);
       }
+      if ((data as any).departments?.length) {
+        setDepartments((data as any).departments as Department[]);
+        lastSyncedData.current.departments = JSON.stringify((data as any).departments);
+      }
       if (data.emailLog?.length) {
         setEmailLog(data.emailLog as EmailLog[]);
         lastSyncedData.current.emaillog = JSON.stringify(data.emailLog);
@@ -8825,6 +8831,7 @@ export default function App() {
         { collection: COLLECTIONS.packagingFormats, key: 'packagingformats', data: packagingFormats },
         { collection: COLLECTIONS.namingFormulas, key: 'namingformulas', data: namingFormulas },
         { collection: COLLECTIONS.shippingTerms, key: 'shippingterms', data: shippingTermsList },
+        { collection: COLLECTIONS.departments, key: 'departments', data: departments },
         // Review queues + logs: emptying / clearing them is a normal operator
         // action, so they bypass the mass-deletion guard (a dismissed / approved
         // PO or amendment must stay gone after a refresh).
@@ -9274,7 +9281,7 @@ export default function App() {
     // without them an edit touching only those collections never armed the timer
     // and silently stayed unsynced for the whole session. (lastSynced/user are
     // deliberately NOT deps — see the refs above.)
-  }, [customers, skus, supplyChain, freightRates, contracts, carriers, hamiltonShipments, vancouverShipments, locations, transfers, invoices, productGroups, orders, conferences, people, qaProducts, fuelSurcharges, tollingFees, vendors, demurrageInvoices, chepPalletMovements, salesLeads, sampleRequests, qaTemplates, sugarTypes, lotCodes, fiscalYears, customerForecasts, customerGroups, packagingFormats, namingFormulas, shippingTermsList, emailLog, emailSettings, returnOrders, poImportLog, poPendingImports, inboxTriage, poAmendments, poLearned]);
+  }, [customers, skus, supplyChain, freightRates, contracts, carriers, hamiltonShipments, vancouverShipments, locations, transfers, invoices, productGroups, orders, conferences, people, qaProducts, fuelSurcharges, tollingFees, vendors, demurrageInvoices, chepPalletMovements, salesLeads, sampleRequests, qaTemplates, sugarTypes, lotCodes, fiscalYears, customerForecasts, customerGroups, packagingFormats, namingFormulas, shippingTermsList, departments, emailLog, emailSettings, returnOrders, poImportLog, poPendingImports, inboxTriage, poAmendments, poLearned]);
 
   // ONE-CLICK RECOVERY for a jammed write queue (see writeQueueJammed). Clears
   // this browser's local Firestore cache — including the stuck mutation queue —
@@ -9826,6 +9833,56 @@ export default function App() {
     console.log(`[totes] added the per-unit weight to ${fixed.length} imported tote order(s): ${fixed.map(o => o.bolNumber || o.po).join(', ')}`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orders, user, lastSynced]);
+
+  // ── Departments (People page table) ────────────────────────────────────
+  // Every department name in use: the built-ins, the table, and any value a
+  // person already carries — the options for Person.department / vendor category.
+  const departmentNames = useMemo(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const add = (n?: string) => { const t = (n || '').trim(); if (t && !seen.has(t.toLowerCase())) { seen.add(t.toLowerCase()); out.push(t); } };
+    BUILTIN_DEPARTMENTS.forEach(add);
+    departments.forEach(d => add(d.name));
+    people.forEach(p => add(p.department));
+    return out;
+  }, [departments, people]);
+  // Seed the table once: the built-ins plus any department a person already has.
+  // Deterministic ids, so two browsers seeding at once write the same docs.
+  const departmentsSeeded = useRef(false);
+  useEffect(() => {
+    if (!user || !lastSynced || departmentsSeeded.current) return;
+    departmentsSeeded.current = true;
+    const have = new Set(departments.map(d => d.name.trim().toLowerCase()));
+    const missing = departmentNames.filter(n => !have.has(n.toLowerCase()));
+    if (!missing.length) return;
+    const seeds: Department[] = missing.map(n => ({ id: `DEPT-${n.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, name: n }));
+    setDepartments(prev => [...prev, ...seeds.filter(sd => !prev.some(p => p.id === sd.id))]);
+    saveNow(COLLECTIONS.departments, seeds);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, lastSynced, departments, departmentNames]);
+  /** Save a department (straight to the server). Renaming a custom department
+   *  moves its people to the new name. */
+  const saveDepartment = (dep: Department, previousName?: string) => {
+    const clean: Department = { ...dep, name: dep.name.trim() };
+    setDepartments(prev => prev.some(d => d.id === clean.id) ? prev.map(d => d.id === clean.id ? clean : d) : [...prev, clean]);
+    saveNow(COLLECTIONS.departments, [clean]);
+    const old = (previousName || '').trim();
+    if (old && old !== clean.name) {
+      const moved = people.filter(p => p.department === old).map(p => ({ ...p, department: clean.name }));
+      if (moved.length) {
+        const byId = new Map(moved.map(p => [p.id, p] as const));
+        setPeople(prev => prev.map(p => byId.get(p.id) || p));
+        saveNow(COLLECTIONS.people, moved);
+      }
+    }
+  };
+  const deleteDepartment = (id: string) => {
+    recordUserDeletes(COLLECTIONS.departments, [id]);
+    setDepartments(prev => prev.filter(d => d.id !== id));
+    restSyncCollection(COLLECTIONS.departments, [], [id])
+      .then(res => { if (!res.ok) console.warn('[delete department] server delete not confirmed yet; autosave will retry:', res.firstError); })
+      .catch(e => console.warn('[delete department] server delete failed; autosave will retry:', e));
+  };
 
   // INVOICE PRODUCT REPAIR. The invoice sync copied a linked order's line items
   // whenever the SUGAR TYPE matched, so a sheet-imported invoice recorded as
@@ -16508,6 +16565,10 @@ export default function App() {
           onAddPerson={(newPerson) => setPeople([...people, newPerson])}
           onUpdatePerson={(updated) => setPeople(people.map(p => p.id === updated.id ? updated : p))}
           onDeletePerson={(id) => { recordUserDeletes(COLLECTIONS.people, [id]); setPeople(people.filter(p => p.id !== id)); }}
+          departments={departments}
+          departmentNames={departmentNames}
+          onSaveDepartment={saveDepartment}
+          onDeleteDepartment={deleteDepartment}
           permissionPages={defaultNavItems.map(n => n.name)}
           permissionMatrix={permissionMatrix}
           canManagePermissions={canManagePermissions}
@@ -16599,7 +16660,7 @@ export default function App() {
     }
 
     if (activePage === 'Vendors') {
-      const departmentCategories = ['sales', 'operations', 'logistics', 'customer service', 'QA', 'trading'];
+      const departmentCategories = departmentNames;
       const vendorExportSheets = (): SheetSpec[] => [{
         sheetName: 'Vendors',
         title: 'Vendor Management',
@@ -22751,6 +22812,10 @@ export default function App() {
           const VAL_KEY = 'sweetpro.valuationTeamEmail';
           let lastTo = '';
           try { lastTo = localStorage.getItem(VAL_KEY) || ''; } catch { /* storage unavailable */ }
+          // The team's shared inbox from the People page Departments table
+          // (a "Valuation" department, else Trading) wins over this browser's last-used address.
+          const deptTo = (departments.find(d => /valuation/i.test(d.name) && (d.teamEmail || '').trim())?.teamEmail
+            || departments.find(d => d.name.trim().toLowerCase() === 'trading')?.teamEmail || '').trim();
           const body = [
             'Dear Valuation Team,',
             '',
@@ -22770,7 +22835,7 @@ export default function App() {
             <EmailPdfModal
               title="Email Valuation Team"
               customers={[]}
-              defaultTo={lastTo}
+              defaultTo={deptTo || lastTo}
               defaultSubject={`Book Contract - ${customer}${itasName ? ` (${itasName})` : ''} - ${config.volumeMt} MT`}
               body={body}
               sendLabel="Email & Create Contract"

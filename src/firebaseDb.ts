@@ -622,6 +622,8 @@ export const COLLECTIONS = {
   packagingFormats: 'packagingFormats',
   namingFormulas: 'namingFormulas',
   shippingTerms: 'shippingTerms',
+  // People page Departments table (Department; built-ins are seeded on first load).
+  departments: 'departments',
   emailLog: 'emailLog',
   emailSettings: 'emailSettings',
   returnOrders: 'returnOrders',
