@@ -11340,6 +11340,26 @@ export default function App() {
         return fixed;
       });
     }
+    // QTY (MT) overwrites: the sheet's quantity replaces the invoice's, even when
+    // one is already set — but only while the live invoice still holds the
+    // quantity the importer read, so an edit made since the preview is never
+    // reverted. An amount that was price × the old quantity moves with it.
+    const qtyOverwrites = new Map((preview.qtyOverwrites || []).map(q => [q.id, q] as const));
+    let qtyOverwrittenCount = 0;
+    if (qtyOverwrites.size) {
+      afterUpdates = afterUpdates.map(inv => {
+        const q = qtyOverwrites.get(inv.id);
+        if (!q) return inv;
+        const live = Number(inv.qty) || 0;
+        if (Math.abs(live - q.toQty) <= 0.0005 || Math.abs(live - q.fromQty) > 0.0005) return inv;
+        const fixed: Invoice = { ...inv, qty: q.toQty };
+        if (q.toAmount != null && Math.abs((Number(inv.amount) || 0) - (q.fromAmount || 0)) <= 0.01) fixed.amount = q.toAmount;
+        qtyOverwrittenCount++;
+        const at = changedDocs.findIndex(d => d.id === inv.id);
+        if (at >= 0) changedDocs[at] = fixed; else changedDocs.push(fixed);
+        return fixed;
+      });
+    }
     // Belt-and-braces for the Complete & Bill duplication: a NUMBERED new invoice
     // whose BOL|numeric-PO matches a live NUMBER-LESS invoice (an in-app C&B
     // invoice awaiting its SI number) is the same document. Adopt just the number
@@ -11395,7 +11415,7 @@ export default function App() {
     // if appended/backfilled stay >0 across repeat runs, the persist isn't
     // landing (watch the sync badge); if dropped-as-duplicate is high, the
     // preview's dedup snapshot is stale vs the live list.
-    console.log(`%c[invoiceSync] applied: ${backfilledCount} backfilled, ${freshNew.length} appended, ${adoptNumber.size} SI numbers adopted, ${preview.newInvoices.length - freshNew.length - adoptNumber.size} dropped as duplicates`, 'color:#0a7');
+    console.log(`%c[invoiceSync] applied: ${backfilledCount} backfilled, ${qtyOverwrittenCount} QTY (MT) overwritten, ${freshNew.length} appended, ${adoptNumber.size} SI numbers adopted, ${preview.newInvoices.length - freshNew.length - adoptNumber.size} dropped as duplicates`, 'color:#0a7');
     setInvoices(merged);
     // DURABLE IMMEDIATELY — an applied import is finished work; write every new
     // and changed invoice to Firestore right now instead of trusting the
@@ -18707,7 +18727,7 @@ export default function App() {
             exportSheets={contractExportSheets}
             exportFileName="Contracts"
           >
-            <BannerButton icon={<GitMerge size={12} />} onClick={() => { setContractToolIds([]); setContractTool('merge'); }} title="Merge two contracts into one new contract">Merge</BannerButton>
+            <BannerButton icon={<GitMerge size={12} />} onClick={() => { setContractToolIds([]); setContractTool('merge'); }} title="Merge two or more contracts into one">Merge</BannerButton>
             <BannerButton icon={<ArrowRightLeft size={12} />} onClick={() => setContractTool('transfer')} title="Move volume from one contract to another">Transfer</BannerButton>
             <BannerButton icon={<PlusCircle size={12} />} onClick={() => setContractTool('adjust')} title="Increase or decrease a contract's volume">Increase / Decrease</BannerButton>
             <BannerButton icon={<CalendarClock size={12} />} onClick={() => setContractTool('roll')} title="Extend a contract's end date and reprice the rolled volume on the #11 market">Roll</BannerButton>
@@ -19004,10 +19024,10 @@ export default function App() {
             const picked = contracts.filter(c => selectedContractIds.has(c.id));
             if (!picked.length) return null;
             const activePicked = picked.filter(c => c.active !== false);
-            const canMerge = picked.length === 2 && activePicked.length === 2;
+            const canMerge = picked.length >= 2 && activePicked.length === picked.length;
             const mergeTitle = canMerge
-              ? `Merge ${picked[0].contractNumber} and ${picked[1].contractNumber}`
-              : picked.length !== 2 ? 'Tick exactly two contracts to merge them (a merge combines two contracts).' : 'Both contracts must be active to merge.';
+              ? `Merge ${picked.map(c => c.contractNumber).join(', ')} into one contract`
+              : picked.length < 2 ? 'Tick two or more contracts to merge them.' : 'Every selected contract must be active to merge.';
             return (
               <div className="mb-3 flex items-center gap-3 flex-wrap bg-[#141414] text-[#E4E3E0] px-4 py-2 text-xs">
                 <span className="font-bold">{picked.length} contract{picked.length === 1 ? '' : 's'} selected</span>
@@ -19043,24 +19063,6 @@ export default function App() {
             <table className="std-table w-full text-left border-collapse">
               <thead className="sticky top-0 z-20">
                 <tr className="bg-[#141414] text-[#E4E3E0] text-[10px] uppercase tracking-widest">
-                  <SortableHeader label="Contract No." sortKey="contractNumber" currentSort={sortConfig} onSort={handleSort} className="min-w-[160px]" />
-                  {showContractCol('customerNumber') && <SortableHeader label="Cust No." sortKey="customerNumber" currentSort={sortConfig} onSort={handleSort} />}
-                  {showContractCol('customerName') && <SortableHeader label="Customer Name" sortKey="customerName" currentSort={sortConfig} onSort={handleSort} />}
-                  {showContractCol('itasName') && <th className="p-3 border-r border-[#141414]/10">ITAS Name</th>}
-                  {showContractCol('finalPrice') && <SortableHeader label="Price/MT" sortKey="finalPrice" currentSort={sortConfig} onSort={handleSort} />}
-                  {showContractCol('raws') && <SortableHeader label="Raws (USD/cwt)" sortKey="rawPriceUsdMt" currentSort={sortConfig} onSort={handleSort} />}
-                  {showContractCol('margin') && <SortableHeader label="Margin (CAD/MT)" sortKey="margin" currentSort={sortConfig} onSort={handleSort} />}
-                  {showContractCol('contractVolume') && <SortableHeader label="Volume (MT)" sortKey="contractVolume" currentSort={sortConfig} onSort={handleSort} />}
-                  {showContractCol('volumeTaken') && <SortableHeader label="Volume Taken (MT)" sortKey="volumeTaken" currentSort={sortConfig} onSort={handleSort} />}
-                  {showContractCol('volumeOnOrder') && <SortableHeader label="Volume on Order (MT)" sortKey="volumeOnOrder" currentSort={sortConfig} onSort={handleSort} />}
-                  {showContractCol('volumeOutstanding') && <SortableHeader label="Volume Outstanding (MT)" sortKey="volumeOutstanding" currentSort={sortConfig} onSort={handleSort} />}
-                  {showContractCol('contractDate') && <SortableHeader label="Contract Date" sortKey="contractDate" currentSort={sortConfig} onSort={handleSort} />}
-                  {showContractCol('startDate') && <SortableHeader label="Start Date" sortKey="startDate" currentSort={sortConfig} onSort={handleSort} />}
-                  {showContractCol('endDate') && <SortableHeader label="End Date" sortKey="endDate" currentSort={sortConfig} onSort={handleSort} />}
-                  {showContractCol('shippingTerms') && <SortableHeader label="Shipping Terms" sortKey="shippingTerms" currentSort={sortConfig} onSort={handleSort} />}
-                  {showContractCol('paymentTerms') && <SortableHeader label="Payment Terms" sortKey="paymentTerms" currentSort={sortConfig} onSort={handleSort} />}
-                  {showContractCol('status') && <SortableHeader label="Status" sortKey="active" currentSort={sortConfig} onSort={handleSort} />}
-                  <th className="p-3">Actions</th>
                   <th className="p-3 w-10 text-center">
                     {(() => {
                       // Select all: every contract currently listed (all pages shown so far).
@@ -19081,12 +19083,43 @@ export default function App() {
                       );
                     })()}
                   </th>
+                  <SortableHeader label="Contract No." sortKey="contractNumber" currentSort={sortConfig} onSort={handleSort} className="min-w-[160px]" />
+                  {showContractCol('customerNumber') && <SortableHeader label="Cust No." sortKey="customerNumber" currentSort={sortConfig} onSort={handleSort} />}
+                  {showContractCol('customerName') && <SortableHeader label="Customer Name" sortKey="customerName" currentSort={sortConfig} onSort={handleSort} />}
+                  {showContractCol('itasName') && <th className="p-3 border-r border-[#141414]/10">ITAS Name</th>}
+                  {showContractCol('finalPrice') && <SortableHeader label="Price/MT" sortKey="finalPrice" currentSort={sortConfig} onSort={handleSort} />}
+                  {showContractCol('raws') && <SortableHeader label="Raws (USD/cwt)" sortKey="rawPriceUsdMt" currentSort={sortConfig} onSort={handleSort} />}
+                  {showContractCol('margin') && <SortableHeader label="Margin (CAD/MT)" sortKey="margin" currentSort={sortConfig} onSort={handleSort} />}
+                  {showContractCol('contractVolume') && <SortableHeader label="Volume (MT)" sortKey="contractVolume" currentSort={sortConfig} onSort={handleSort} />}
+                  {showContractCol('volumeTaken') && <SortableHeader label="Volume Taken (MT)" sortKey="volumeTaken" currentSort={sortConfig} onSort={handleSort} />}
+                  {showContractCol('volumeOnOrder') && <SortableHeader label="Volume on Order (MT)" sortKey="volumeOnOrder" currentSort={sortConfig} onSort={handleSort} />}
+                  {showContractCol('volumeOutstanding') && <SortableHeader label="Volume Outstanding (MT)" sortKey="volumeOutstanding" currentSort={sortConfig} onSort={handleSort} />}
+                  {showContractCol('contractDate') && <SortableHeader label="Contract Date" sortKey="contractDate" currentSort={sortConfig} onSort={handleSort} />}
+                  {showContractCol('startDate') && <SortableHeader label="Start Date" sortKey="startDate" currentSort={sortConfig} onSort={handleSort} />}
+                  {showContractCol('endDate') && <SortableHeader label="End Date" sortKey="endDate" currentSort={sortConfig} onSort={handleSort} />}
+                  {showContractCol('shippingTerms') && <SortableHeader label="Shipping Terms" sortKey="shippingTerms" currentSort={sortConfig} onSort={handleSort} />}
+                  {showContractCol('paymentTerms') && <SortableHeader label="Payment Terms" sortKey="paymentTerms" currentSort={sortConfig} onSort={handleSort} />}
+                  {showContractCol('status') && <SortableHeader label="Status" sortKey="active" currentSort={sortConfig} onSort={handleSort} />}
+                  <th className="p-3">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#141414]">
                 {visibleContracts.map(c => (
                   <React.Fragment key={c.id}>
                     <tr style={{ contentVisibility: 'auto', containIntrinsicSize: '0 48px' } as React.CSSProperties} className={`hover:bg-[#F9F9F9] transition-colors group cursor-pointer ${c.active === false ? 'opacity-50' : ''}`} onClick={() => setSelectedContractDetail(c)}>
+                      <td className="p-3 w-10 text-center border-r border-[#141414]/10" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          checked={selectedContractIds.has(c.id)}
+                          onChange={() => setSelectedContractIds(prev => {
+                            const next = new Set(prev);
+                            if (next.has(c.id)) next.delete(c.id); else next.add(c.id);
+                            return next;
+                          })}
+                          title="Select this contract"
+                          className="w-4 h-4 accent-[#141414] cursor-pointer align-middle"
+                        />
+                      </td>
                       <td className="p-3 text-xs font-bold border-r border-[#141414]/10 min-w-[160px]">
                         {c.contractNumber}
                         {isTempContractNumber(c.contractNumber) && <span className="ml-1.5 px-1.5 py-0.5 bg-amber-100 text-amber-800 text-[8px] font-bold uppercase rounded-full" title="Temporary number — replace with the ITAS contract number">Temp</span>}
@@ -19162,19 +19195,6 @@ export default function App() {
                         <button onClick={(e) => { e.stopPropagation(); setContractInactivateConfirmId(c.id); }} className={`p-1 transition-colors ${c.active !== false ? 'hover:bg-amber-500 hover:text-white' : 'hover:bg-green-500 hover:text-white'}`} title={c.active !== false ? 'Inactivate Contract' : 'Reactivate Contract'}>
                           <Power size={14} />
                         </button>
-                      </td>
-                      <td className="p-3 w-10 text-center border-l border-[#141414]/10" onClick={(e) => e.stopPropagation()}>
-                        <input
-                          type="checkbox"
-                          checked={selectedContractIds.has(c.id)}
-                          onChange={() => setSelectedContractIds(prev => {
-                            const next = new Set(prev);
-                            if (next.has(c.id)) next.delete(c.id); else next.add(c.id);
-                            return next;
-                          })}
-                          title="Select this contract"
-                          className="w-4 h-4 accent-[#141414] cursor-pointer align-middle"
-                        />
                       </td>
                     </tr>
                     <AnimatePresence>
@@ -24571,7 +24591,7 @@ export default function App() {
                 {/* Updated invoices (existing invoices with missing info backfilled) */}
                 {invoiceSyncPreview.updatedInvoices.length > 0 && (
                   <div>
-                    <h4 className="text-[10px] uppercase font-bold mb-2 opacity-70">Updated — Missing Info Backfilled ({invoiceSyncPreview.updatedInvoices.length})</h4>
+                    <h4 className="text-[10px] uppercase font-bold mb-2 opacity-70">Updated — Missing Info Backfilled, QTY (MT) from the Sheet ({invoiceSyncPreview.updatedInvoices.length})</h4>
                     <div className="border border-[#141414]/10 overflow-hidden max-h-72 overflow-y-auto">
                       <table className="w-full text-xs">
                         <thead className="bg-[#F5F5F5] border-b border-[#141414]/10 sticky top-0">
@@ -24581,6 +24601,7 @@ export default function App() {
                             <th className="p-2 text-left font-bold">Customer</th>
                             <th className="p-2 text-left font-bold">PO</th>
                             <th className="p-2 text-left font-bold">Contract #</th>
+                            <th className="p-2 text-right font-bold" title="The sheet's QTY (MT) replaces the invoice's, even when one is already set">QTY (MT)</th>
                             <th className="p-2 text-right font-bold">Price/MT</th>
                             <th className="p-2 text-right font-bold">Amount</th>
                           </tr>
@@ -24593,6 +24614,12 @@ export default function App() {
                               <td className="p-2">{inv.customer}</td>
                               <td className="p-2 font-mono">{inv.po || '—'}</td>
                               <td className="p-2 font-mono">{inv.contractNumber || '—'}</td>
+                              <td className="p-2 text-right font-mono whitespace-nowrap">{(() => {
+                                const q = (invoiceSyncPreview.qtyOverwrites || []).find(x => x.id === inv.id);
+                                return q
+                                  ? <span className="font-bold text-amber-700" title="Overwritten from the sheet">{q.fromQty ? fmtN(q.fromQty, 2) : '—'} → {fmtN(q.toQty, 2)}</span>
+                                  : (inv.qty ? fmtN(inv.qty, 2) : '—');
+                              })()}</td>
                               <td className="p-2 text-right font-mono">{inv.pricePerMt ? `$${fmtN(inv.pricePerMt, 2)}` : '—'}</td>
                               <td className="p-2 text-right font-mono font-bold">${effectiveInvoiceAmount(inv).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                             </tr>

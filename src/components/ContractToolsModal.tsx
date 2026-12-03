@@ -1,17 +1,18 @@
 // Contract tools — Merge, Transfer and Increase / Decrease, each with a
 // preview of the resulting contracts that can be edited before applying.
 //
-//  • Merge:     two contracts → ONE new contract (new number). Volumes add up;
-//               Price/MT is the volume-weighted average; the two originals go
-//               inactive. The merged contract keeps counting the originals'
-//               invoices / orders (mergedFrom), so taken / on order carry over.
+//  • Merge:     two or more contracts → ONE contract (a new number, or one of
+//               theirs kept). Volumes add up; Price/MT is the volume-weighted
+//               average; the originals go inactive. The merged contract keeps
+//               counting the originals' invoices / orders (mergedFrom), so
+//               taken / on order carry over.
 //  • Transfer:  move volume from contract A to contract B.
 //  • Inc / Dec: raise or lower one contract's volume (an increase can carry its
 //               own price, re-weighting the contract price).
 // Every change appends a dated record to the notes of each contract touched.
 
 import React, { useMemo, useState } from 'react';
-import { X, GitMerge, ArrowRightLeft, PlusCircle, CheckCircle2, AlertTriangle, CalendarClock } from 'lucide-react';
+import { X, GitMerge, ArrowRightLeft, PlusCircle, CheckCircle2, AlertTriangle, CalendarClock, Plus } from 'lucide-react';
 import type { Contract, ContractLine, Customer } from '../types';
 import { nextTempContractNumber } from '../utils/contractMatch';
 import { contractEndDate } from '../utils/contractDates';
@@ -137,6 +138,10 @@ export default function ContractToolsModal({ mode, contracts, customers, stats, 
   const [idA, setIdA] = useState(() => initialPick(0).id);
   const [custB, setCustB] = useState(() => initialPick(1).cust);
   const [idB, setIdB] = useState(() => initialPick(1).id);
+  // Merge: contracts C, D … after A and B.
+  const [extraMerge, setExtraMerge] = useState<Array<{ cust: string; id: string }>>(
+    () => initialIds.slice(2).map((_, i) => initialPick(i + 2)),
+  );
   const A = contracts.find(c => c.id === idA);
   const B = contracts.find(c => c.id === idB);
   const sA = statOf(A), sB = statOf(B);
@@ -145,8 +150,9 @@ export default function ContractToolsModal({ mode, contracts, customers, stats, 
   // ── Merge draft ──
   // New merged contract gets a temporary number until the ITAS one is typed in.
   const [mNumber, setMNumber] = useState(() => nextTempContractNumber(contracts.map(c => c.contractNumber)));
-  // Merged contract number: keep A's, keep B's, or a brand-new number.
-  const [mNumMode, setMNumMode] = useState<'new' | 'keepA' | 'keepB'>('new');
+  // Merged contract number: '' = a brand-new number, else the id of the
+  // merged contract whose number carries on.
+  const [mKeepId, setMKeepId] = useState('');
   const [mPrice, setMPrice] = useState<string>('');
   const [mStart, setMStart] = useState('');
   const [mEnd, setMEnd] = useState('');
@@ -177,29 +183,53 @@ export default function ContractToolsModal({ mode, contracts, customers, stats, 
 
   const weighted = (v1: number, p1: number, v2: number, p2: number) => (v1 + v2 > 0 ? (v1 * p1 + v2 * p2) / (v1 + v2) : (p1 || p2));
 
-  // Merge — computed defaults (editable overrides above).
-  const mergeCalc = useMemo(() => {
-    if (!A || !B) return null;
-    const volume = (A.contractVolume || 0) + (B.contractVolume || 0);
-    const price = r2(weighted(A.contractVolume || 0, A.finalPrice || 0, B.contractVolume || 0, B.finalPrice || 0));
-    const byMonth = (xs: Array<string | undefined>) => xs.filter(x => Number.isFinite(monthKey(x))).sort((a, b) => monthKey(a) - monthKey(b)) as string[];
-    const start = toMonthValue(byMonth([A.startDate, B.startDate])[0]);
-    const end = toMonthValue(byMonth([A.endDate, B.endDate]).slice(-1)[0]);
-    // Contract lines: union by product; a product on both is volume-weighted.
-    const lines = new Map<string, ContractLine>();
-    const keyOf = (l: ContractLine) => l.productKey || l.productName;
-    for (const l of A.contractLines || []) lines.set(keyOf(l), { ...l });
-    for (const l of B.contractLines || []) {
-      const ex = lines.get(keyOf(l));
-      if (!ex) { lines.set(keyOf(l), { ...l, id: `${l.id}-m` }); continue; }
-      lines.set(keyOf(l), {
-        ...ex,
-        finalPriceMt: r2(weighted(A.contractVolume || 0, ex.finalPriceMt || 0, B.contractVolume || 0, l.finalPriceMt || 0)),
-        differentialCadMt: r2(weighted(A.contractVolume || 0, ex.differentialCadMt || 0, B.contractVolume || 0, l.differentialCadMt || 0)),
-      });
+  // Merge — two or more contracts (A, B, C …). Computed defaults; the
+  // highlighted preview cells can be edited before applying.
+  const letter = (i: number) => String.fromCharCode(65 + i);
+  const mergeContracts: Contract[] = [];
+  if (mode === 'merge') {
+    for (const id of [idA, idB, ...extraMerge.map(e => e.id)]) {
+      const c = id ? contracts.find(x => x.id === id) : undefined;
+      if (c && !mergeContracts.some(m => m.id === c.id)) mergeContracts.push(c);
     }
-    return { volume, price, start, end, lines: [...lines.values()] };
-  }, [A, B]);
+  }
+  const mergeKey = mergeContracts.map(c => c.id).join('|');
+  const mergeCalc = useMemo(() => {
+    if (mergeContracts.length < 2) return null;
+    const vol = (c: Contract) => c.contractVolume || 0;
+    // Volume-weighted average; with no volume at all, the first non-zero value.
+    const wavg = (pairs: Array<[number, number]>) => {
+      const w = pairs.reduce((sum, [v]) => sum + v, 0);
+      return w > 0 ? pairs.reduce((sum, [v, x]) => sum + v * x, 0) / w : (pairs.find(([, x]) => x)?.[1] || 0);
+    };
+    const volume = mergeContracts.reduce((sum, c) => sum + vol(c), 0);
+    const price = r2(wavg(mergeContracts.map(c => [vol(c), c.finalPrice || 0] as [number, number])));
+    const byMonth = (xs: Array<string | undefined>) => xs.filter(x => Number.isFinite(monthKey(x))).sort((x, y) => monthKey(x) - monthKey(y)) as string[];
+    const start = toMonthValue(byMonth(mergeContracts.map(c => c.startDate))[0]);
+    const end = toMonthValue(byMonth(mergeContracts.map(c => c.endDate)).slice(-1)[0]);
+    // Contract lines: union by product; a product on several contracts is volume-weighted.
+    const keyOf = (l: ContractLine) => l.productKey || l.productName;
+    const groups = new Map<string, Array<{ line: ContractLine; w: number; i: number }>>();
+    mergeContracts.forEach((c, i) => {
+      for (const l of c.contractLines || []) {
+        const g = groups.get(keyOf(l)) || [];
+        g.push({ line: l, w: vol(c), i });
+        groups.set(keyOf(l), g);
+      }
+    });
+    const lines: ContractLine[] = [...groups.values()].map(g => {
+      const f = g[0];
+      const line = f.i === 0 ? { ...f.line } : { ...f.line, id: `${f.line.id}-m${f.i === 1 ? '' : f.i}` };
+      if (g.length === 1) return line;
+      return {
+        ...line,
+        finalPriceMt: r2(wavg(g.map(x => [x.w, x.line.finalPriceMt || 0] as [number, number]))),
+        differentialCadMt: r2(wavg(g.map(x => [x.w, x.line.differentialCadMt || 0] as [number, number]))),
+      };
+    });
+    return { volume, price, start, end, lines };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mergeKey, contracts]);
 
   const warnings: string[] = [];
   let preview: React.ReactNode = null;
@@ -207,62 +237,68 @@ export default function ContractToolsModal({ mode, contracts, customers, stats, 
   let build: (() => { upserts: Contract[]; summary: string }) | null = null;
   const who = userName ? ` · ${userName}` : '';
 
-  if (mode === 'merge' && A && B && mergeCalc) {
-    if (A.id === B.id) warnings.push('Pick two different contracts.');
-    if ((A.currency || 'CAD') !== (B.currency || 'CAD')) warnings.push(`Currencies differ (${A.currency} vs ${B.currency}) — the weighted price mixes currencies.`);
-    if ((A.skuName || '') !== (B.skuName || '')) warnings.push(`Products differ (${A.skuName || '—'} vs ${B.skuName || '—'}); the merged contract keeps contract A's product and combines the product lines.`);
-    // The contract that carries on: A (new number or keep A) or B (keep B).
-    const base = mNumMode === 'keepB' ? B : A;
-    const other = mNumMode === 'keepB' ? A : B;
-    if (custA !== custB) warnings.push(`The contracts belong to different customers; the merged contract belongs to ${base.customerName} (contract ${mNumMode === 'keepB' ? 'B' : 'A'}).`);
-    const number = mNumMode === 'keepA' ? A.contractNumber : mNumMode === 'keepB' ? B.contractNumber : mNumber.trim();
-    const dup = mNumMode === 'new' && !!number && contracts.some(c => c.contractNumber.trim().toLowerCase() === number.toLowerCase());
+  if (mode === 'merge' && mergeContracts.length >= 2 && mergeCalc) {
+    const M = mergeContracts;
+    const statsM = M.map(c => statOf(c));
+    const kept = M.find(c => c.id === mKeepId) || null;
+    // The contract that carries on: the kept one, else A's terms under a new number.
+    const base = kept || M[0];
+    const others = M.filter(c => c.id !== base.id);
+    const cur0 = M[0].currency || 'CAD';
+    if (M.some(c => (c.currency || 'CAD') !== cur0)) warnings.push(`Currencies differ (${M.map(c => c.currency || 'CAD').join(' / ')}) — the weighted price mixes currencies.`);
+    if (new Set(M.map(c => c.skuName || '')).size > 1) warnings.push(`Products differ (${M.map(c => c.skuName || '—').join(' / ')}); the merged contract keeps ${base.contractNumber}'s product and combines the product lines.`);
+    const custKey = (c: Contract) => { const cu = custOf(c); return cu?.id || `name:${c.customerName}`; };
+    if (new Set(M.map(custKey)).size > 1) warnings.push(`The contracts belong to different customers; the merged contract belongs to ${base.customerName} (contract ${base.contractNumber}).`);
+    const number = kept ? kept.contractNumber : mNumber.trim();
+    const dup = !kept && !!number && contracts.some(c => c.contractNumber.trim().toLowerCase() === number.toLowerCase());
     if (!number) warnings.push('Enter the new contract number for the merged contract.');
     if (dup) warnings.push(`Contract number ${number} already exists.`);
-    // All or nothing: the merged contract holds the FULL volume of both contracts.
+    // All or nothing: the merged contract holds the FULL volume of every contract.
     const volume = mergeCalc.volume;
     const price = mPrice === '' ? mergeCalc.price : r2(Number(mPrice));
     const start = mStart || mergeCalc.start, end = mEnd || mergeCalc.end;
     // The merged period can't reach past the originals: earliest original
     // start … latest original end.
-    const origKeys = [A.startDate, B.startDate, A.endDate, B.endDate].map(monthKey).filter(Number.isFinite);
+    const origKeys = M.flatMap(c => [c.startDate, c.endDate]).map(monthKey).filter(Number.isFinite);
     const mergeRange = origKeys.length ? { min: Math.min(...origKeys), max: Math.max(...origKeys) } : null;
-    if (Number.isFinite(monthKey(start)) && Number.isFinite(monthKey(end)) && monthKey(start) > monthKey(end)) warnings.push('Contract Start is after Contract End.');
-    const taken = sA.taken + sB.taken, onOrder = sA.onOrder + sB.onOrder;
     const periodOk = !(Number.isFinite(monthKey(start)) && Number.isFinite(monthKey(end)) && monthKey(start) > monthKey(end));
-    canApply = !!number && !dup && A.id !== B.id && periodOk;
-    const row = (label: string, a: React.ReactNode, b: React.ReactNode, m: React.ReactNode) => (
-      <tr className="border-b border-[#141414]/10"><td className="p-2 text-[10px] uppercase tracking-widest font-bold opacity-60">{label}</td><td className="p-2 font-mono">{a}</td><td className="p-2 font-mono">{b}</td><td className="p-2 font-mono font-bold bg-emerald-50">{m}</td></tr>
+    if (!periodOk) warnings.push('Contract Start is after Contract End.');
+    const taken = statsM.reduce((sum, x) => sum + x.taken, 0), onOrder = statsM.reduce((sum, x) => sum + x.onOrder, 0);
+    canApply = !!number && !dup && periodOk;
+    const row = (label: string, cells: React.ReactNode[], m: React.ReactNode) => (
+      <tr className="border-b border-[#141414]/10"><td className="p-2 text-[10px] uppercase tracking-widest font-bold opacity-60">{label}</td>{cells.map((x, i) => <td key={i} className="p-2 font-mono">{x}</td>)}<td className="p-2 font-mono font-bold bg-emerald-50">{m}</td></tr>
     );
     preview = (
       <table className="w-full text-xs border border-[#141414]">
-        <thead><tr className="bg-[#F5F5F5] text-[10px] uppercase tracking-widest"><th className="p-2 text-left" /><th className="p-2 text-left">Contract A</th><th className="p-2 text-left">Contract B</th><th className="p-2 text-left bg-emerald-100">Merged {mNumMode === 'new' ? '(new contract)' : `(keeps ${number})`}</th></tr></thead>
+        <thead><tr className="bg-[#F5F5F5] text-[10px] uppercase tracking-widest"><th className="p-2 text-left" />{M.map((c, i) => <th key={c.id} className="p-2 text-left">Contract {letter(i)}</th>)}<th className="p-2 text-left bg-emerald-100">Merged {kept ? `(keeps ${number})` : '(new contract)'}</th></tr></thead>
         <tbody>
-          {row('Contract No.', A.contractNumber, B.contractNumber, mNumMode === 'new'
+          {row('Contract No.', M.map(c => c.contractNumber), !kept
             ? <div><input value={mNumber} onChange={e => setMNumber(e.target.value)} placeholder="New contract no." className={inputCls} /><div className="text-[9px] font-normal opacity-60 mt-0.5">Temporary number — type the ITAS number here or later in Edit Contract</div></div>
             : number)}
-          {row('Customer', A.customerName, B.customerName, base.customerName)}
-          {row('Product', A.skuName || '—', B.skuName || '—', base.skuName || '—')}
-          {row('Contract Volume (MT)', fmt(sA.volume), fmt(sB.volume), <span title="A merge combines the full volume of both contracts">{fmt(volume)} <span className="font-normal text-[9px] opacity-60">(A + B — full volume)</span></span>)}
-          {row('Volume Taken (MT)', fmt(sA.taken), fmt(sB.taken), fmt(taken))}
-          {row('Volume on Order (MT)', fmt(sA.onOrder), fmt(sB.onOrder), fmt(onOrder))}
-          {row('Volume Outstanding (MT)', fmt(sA.outstanding), fmt(sB.outstanding), fmt(volume - taken))}
-          {row('Price / MT', money(A.finalPrice, A.currency), money(B.finalPrice, B.currency), <div><input type="number" step="0.01" value={mPrice === '' ? mergeCalc.price : mPrice} onChange={e => setMPrice(e.target.value)} className={inputCls} /><div className="text-[9px] font-normal opacity-60 mt-0.5">volume-weighted: {money(mergeCalc.price)}</div></div>)}
-          {row('Contract Start', toMonthValue(A.startDate) || '—', toMonthValue(B.startDate) || '—', monthSelect(start, setMStart, [A.startDate, B.startDate], mergeRange))}
-          {row('Contract End', toMonthValue(A.endDate) || '—', toMonthValue(B.endDate) || '—', monthSelect(end, setMEnd, [A.endDate, B.endDate], mergeRange))}
-          {row('Status after merge', mNumMode === 'keepA' ? 'Active (merged)' : 'Inactive', mNumMode === 'keepB' ? 'Active (merged)' : 'Inactive', 'Active')}
+          {row('Customer', M.map(c => c.customerName), base.customerName)}
+          {row('Product', M.map(c => c.skuName || '—'), base.skuName || '—')}
+          {row('Contract Volume (MT)', statsM.map(x => fmt(x.volume)), <span title="A merge combines the full volume of every contract">{fmt(volume)} <span className="font-normal text-[9px] opacity-60">({M.map((_, i) => letter(i)).join(' + ')} — full volume)</span></span>)}
+          {row('Volume Taken (MT)', statsM.map(x => fmt(x.taken)), fmt(taken))}
+          {row('Volume on Order (MT)', statsM.map(x => fmt(x.onOrder)), fmt(onOrder))}
+          {row('Volume Outstanding (MT)', statsM.map(x => fmt(x.outstanding)), fmt(volume - taken))}
+          {row('Price / MT', M.map(c => money(c.finalPrice, c.currency)), <div><input type="number" step="0.01" value={mPrice === '' ? mergeCalc.price : mPrice} onChange={e => setMPrice(e.target.value)} className={inputCls} /><div className="text-[9px] font-normal opacity-60 mt-0.5">volume-weighted: {money(mergeCalc.price)}</div></div>)}
+          {row('Contract Start', M.map(c => toMonthValue(c.startDate) || '—'), monthSelect(start, setMStart, M.map(c => c.startDate), mergeRange))}
+          {row('Contract End', M.map(c => toMonthValue(c.endDate) || '—'), monthSelect(end, setMEnd, M.map(c => c.endDate), mergeRange))}
+          {row('Status after merge', M.map(c => (kept && c.id === kept.id ? 'Active (merged)' : 'Inactive')), 'Active')}
         </tbody>
       </table>
     );
     build = () => {
       const when = stamp();
-      const record = `[${when}${who}] MERGED: ${A.contractNumber} (${fmt(sA.volume)} MT @ ${money(A.finalPrice, A.currency)}; taken ${fmt(sA.taken)}, on order ${fmt(sA.onOrder)}) + ${B.contractNumber} (${fmt(sB.volume)} MT @ ${money(B.finalPrice, B.currency)}; taken ${fmt(sB.taken)}, on order ${fmt(sB.onOrder)}) → ${number}${mNumMode === 'new' ? ' (new contract)' : ' (kept number)'}: ${fmt(volume)} MT @ ${money(price, A.currency)} (taken ${fmt(taken)}, on order ${fmt(onOrder)}, outstanding ${fmt(volume - taken)}).${comment.trim() ? ` Note: ${comment.trim()}` : ''}`;
-      const kept = mNumMode !== 'new';
+      const note = comment.trim() ? ` Note: ${comment.trim()}` : '';
+      const desc = (c: Contract, x: typeof statsM[number]) => `${c.contractNumber} (${fmt(x.volume)} MT @ ${money(c.finalPrice, c.currency)}; taken ${fmt(x.taken)}, on order ${fmt(x.onOrder)})`;
+      const record = `[${when}${who}] MERGED: ${M.map((c, i) => desc(c, statsM[i])).join(' + ')} → ${number}${kept ? ' (kept number)' : ' (new contract)'}: ${fmt(volume)} MT @ ${money(price, base.currency)} (taken ${fmt(taken)}, on order ${fmt(onOrder)}, outstanding ${fmt(volume - taken)}).${note}`;
       // Keeping a number: that contract carries on (its notes stay first, the
-      // other's are appended). New number: both originals' notes are carried over.
+      // others' are appended). New number: every original's notes are carried over.
+      const notesOf = (c: Contract) => (c.notes ? `— Notes from ${c.contractNumber} —\n${c.notes.trim()}` : '');
       const prevNotes = kept
-        ? [(base.notes || '').trim(), other.notes ? `— Notes from ${other.contractNumber} —\n${other.notes.trim()}` : ''].filter(Boolean).join('\n\n')
-        : [A.notes ? `— Notes from ${A.contractNumber} —\n${A.notes.trim()}` : '', B.notes ? `— Notes from ${B.contractNumber} —\n${B.notes.trim()}` : ''].filter(Boolean).join('\n\n');
+        ? [(base.notes || '').trim(), ...others.map(notesOf)].filter(Boolean).join('\n\n')
+        : M.map(notesOf).filter(Boolean).join('\n\n');
       const merged: Contract = {
         ...base,
         id: kept ? base.id : `CON-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -274,21 +310,25 @@ export default function ContractToolsModal({ mode, contracts, customers, stats, 
         startDate: start,
         endDate: contractEndDate(end),
         contractLines: mergeCalc.lines,
-        allowedCustomerIds: Array.from(new Set([...(A.allowedCustomerIds || []), ...(B.allowedCustomerIds || [])])),
-        mergedFrom: Array.from(new Set([A.contractNumber, B.contractNumber, ...(A.mergedFrom || []), ...(B.mergedFrom || [])])).filter(cn => cn !== number),
+        allowedCustomerIds: Array.from(new Set(M.flatMap(c => c.allowedCustomerIds || []))),
+        mergedFrom: Array.from(new Set(M.flatMap(c => [c.contractNumber, ...(c.mergedFrom || [])]))).filter(cn => cn !== number),
         active: true,
         contractDate: kept ? base.contractDate : new Date().toISOString().slice(0, 10),
         notes: appendNote(prevNotes, record),
       };
-      const closeOut = (c: Contract, s: typeof sA) => ({
-        ...c, active: false, volumeTaken: s.taken, volumeOutstanding: s.outstanding,
-        notes: appendNote(c.notes, `[${when}${who}] MERGED into ${number}${kept ? '' : ` together with ${c.id === A.id ? B.contractNumber : A.contractNumber}`}. This contract is now inactive; its invoices and orders count toward ${number}.${comment.trim() ? ` Note: ${comment.trim()}` : ''}`),
-      });
+      const closeOut = (c: Contract, x: typeof statsM[number]): Contract => {
+        const rest = M.filter(o => o.id !== c.id && o.id !== kept?.id).map(o => o.contractNumber);
+        return {
+          ...c, active: false, volumeTaken: x.taken, volumeOutstanding: x.outstanding,
+          notes: appendNote(c.notes, `[${when}${who}] MERGED into ${number}${rest.length ? ` together with ${rest.join(', ')}` : ''}. This contract is now inactive; its invoices and orders count toward ${number}.${note}`),
+        };
+      };
+      const closed = M.map((c, i) => ({ c, x: statsM[i] })).filter(({ c }) => c.id !== kept?.id).map(({ c, x }) => closeOut(c, x));
       if (kept) {
-        const otherStats = other.id === A.id ? sA : sB;
-        return { upserts: [merged, closeOut(other, otherStats)], summary: `Merged ${other.contractNumber} into ${number} (kept contract number ${number}): ${fmt(volume)} MT @ ${money(price, base.currency)}. ${other.contractNumber} is now inactive.` };
+        const names = others.map(c => c.contractNumber).join(', ');
+        return { upserts: [merged, ...closed], summary: `Merged ${names} into ${number} (kept contract number ${number}): ${fmt(volume)} MT @ ${money(price, base.currency)}. ${names} ${others.length === 1 ? 'is' : 'are'} now inactive.` };
       }
-      return { upserts: [merged, closeOut(A, sA), closeOut(B, sB)], summary: `Merged ${A.contractNumber} + ${B.contractNumber} into new contract ${number}: ${fmt(volume)} MT @ ${money(price, A.currency)}.` };
+      return { upserts: [merged, ...closed], summary: `Merged ${M.map(c => c.contractNumber).join(' + ')} into new contract ${number}: ${fmt(volume)} MT @ ${money(price, base.currency)}.` };
     };
   }
 
@@ -512,7 +552,8 @@ export default function ContractToolsModal({ mode, contracts, customers, stats, 
     };
   }
 
-  const picker = (label: string, cust: string, setCust: (v: string) => void, id: string, setId: (v: string) => void, exclude?: string) => {
+  const picker = (label: string, cust: string, setCust: (v: string) => void, id: string, setId: (v: string) => void, exclude?: string | string[]) => {
+    const excluded = new Set((Array.isArray(exclude) ? exclude : [exclude]).filter(Boolean));
     const c = contracts.find(x => x.id === id);
     const s = statOf(c);
     return (
@@ -526,7 +567,7 @@ export default function ContractToolsModal({ mode, contracts, customers, stats, 
         <div><label className={lbl}>Contract No.</label>
           <select value={id} onChange={e => setId(e.target.value)} disabled={!cust} className={`${inputCls} disabled:opacity-50`}>
             <option value="">{cust ? 'Select contract…' : 'Select a customer first'}</option>
-            {cust && contractsFor(cust).filter(x => x.id !== exclude).map(x => (
+            {cust && contractsFor(cust).filter(x => !excluded.has(x.id)).map(x => (
               <option key={x.id} value={x.id}>{x.contractNumber} — {x.skuName || 'product'} — {fmt(statOf(x).outstanding, 0)} MT outstanding</option>
             ))}
           </select></div>
@@ -554,8 +595,28 @@ export default function ContractToolsModal({ mode, contracts, customers, stats, 
         </div>
         <div className="flex-1 overflow-auto p-5 space-y-4">
           <div className={`grid gap-4 ${mode === 'adjust' ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1 md:grid-cols-2'}`}>
-            {picker(mode === 'merge' ? 'Contract A' : mode === 'transfer' ? 'From — Contract A' : 'Contract', custA, (v) => { setCustA(v); if (mode === 'merge' && !custB) setCustB(v); }, idA, setIdA)}
-            {mode === 'merge' && picker('Contract B', custB, setCustB, idB, setIdB, idA)}
+            {picker(mode === 'merge' ? 'Contract A' : mode === 'transfer' ? 'From — Contract A' : 'Contract', custA, (v) => { setCustA(v); if (mode === 'merge' && !custB) setCustB(v); }, idA, setIdA, mode === 'merge' ? [idB, ...extraMerge.map(e => e.id)] : undefined)}
+            {mode === 'merge' && picker('Contract B', custB, setCustB, idB, setIdB, [idA, ...extraMerge.map(e => e.id)])}
+            {mode === 'merge' && extraMerge.map((e, i) => (
+              <div key={i} className="relative">
+                {picker(`Contract ${letter(i + 2)}`, e.cust,
+                  (v) => setExtraMerge(prev => prev.map((x, j) => (j === i ? { cust: v, id: '' } : x))),
+                  e.id,
+                  (v) => setExtraMerge(prev => prev.map((x, j) => (j === i ? { ...x, id: v } : x))),
+                  [idA, idB, ...extraMerge.filter((_, j) => j !== i).map(x => x.id)])}
+                <button onClick={() => setExtraMerge(prev => prev.filter((_, j) => j !== i))}
+                  className="absolute top-2 right-2 p-1 text-red-500 hover:bg-red-50" title={`Remove contract ${letter(i + 2)}`}>
+                  <X size={14} />
+                </button>
+              </div>
+            ))}
+            {mode === 'merge' && (
+              <button onClick={() => setExtraMerge(prev => [...prev, { cust: custA, id: '' }])}
+                title="Merge more than two contracts into one"
+                className="border border-dashed border-[#141414] bg-white/60 p-3 min-h-[96px] text-[10px] font-bold uppercase flex items-center justify-center gap-1.5 hover:bg-white transition-colors">
+                <Plus size={12} /> Add another contract
+              </button>
+            )}
             {mode === 'transfer' && (
               <div className="space-y-2">
                 <div className="flex border border-[#141414] w-fit bg-white">
@@ -606,25 +667,29 @@ export default function ContractToolsModal({ mode, contracts, customers, stats, 
             )}
           </div>
 
-          {mode === 'merge' && A && B && A.id !== B.id && (
-            <div className="bg-white border border-[#141414] p-3 space-y-2">
-              <div className="text-[11px] uppercase font-bold tracking-widest">Merged contract number</div>
-              <div className="flex flex-wrap gap-2">
-                {([
-                  ['keepA', `Keep ${A.contractNumber} (A)`],
-                  ['keepB', `Keep ${B.contractNumber} (B)`],
-                  ['new', 'New contract number'],
-                ] as const).map(([k, l]) => (
-                  <label key={k} className={`flex items-center gap-2 px-3 py-2 border cursor-pointer text-xs font-bold ${mNumMode === k ? 'border-[#141414] bg-[#141414] text-[#E4E3E0]' : 'border-[#141414]/30 hover:border-[#141414]'}`}>
-                    <input type="radio" name="mnum" checked={mNumMode === k} onChange={() => setMNumMode(k)} className="accent-emerald-500" />{l}
-                  </label>
-                ))}
+          {mode === 'merge' && mergeContracts.length >= 2 && (() => {
+            const kept = mergeContracts.find(c => c.id === mKeepId) || null;
+            const others = mergeContracts.filter(c => c.id !== kept?.id).map(c => c.contractNumber);
+            const opts: Array<[string, string]> = [...mergeContracts.map((c, i) => [c.id, `Keep ${c.contractNumber} (${letter(i)})`] as [string, string]), ['', 'New contract number']];
+            return (
+              <div className="bg-white border border-[#141414] p-3 space-y-2">
+                <div className="text-[11px] uppercase font-bold tracking-widest">Merged contract number</div>
+                <div className="flex flex-wrap gap-2">
+                  {opts.map(([k, l]) => {
+                    const on = (kept?.id || '') === k;
+                    return (
+                      <label key={k || 'new'} className={`flex items-center gap-2 px-3 py-2 border cursor-pointer text-xs font-bold ${on ? 'border-[#141414] bg-[#141414] text-[#E4E3E0]' : 'border-[#141414]/30 hover:border-[#141414]'}`}>
+                        <input type="radio" name="mnum" checked={on} onChange={() => setMKeepId(k)} className="accent-emerald-500" />{l}
+                      </label>
+                    );
+                  })}
+                </div>
+                <p className="text-[10px] opacity-60">{!kept
+                  ? `${mergeContracts.length === 2 ? 'Both' : `All ${mergeContracts.length}`} contracts go inactive and a new contract holds the combined volume.`
+                  : `${kept.contractNumber} stays active and absorbs ${others.join(', ')}, which ${others.length === 1 ? 'goes' : 'go'} inactive. Orders and invoices on any of these numbers keep counting.`}</p>
               </div>
-              <p className="text-[10px] opacity-60">{mNumMode === 'new'
-                ? 'Both contracts go inactive and a new contract holds the combined volume.'
-                : `${mNumMode === 'keepA' ? A.contractNumber : B.contractNumber} stays active and absorbs ${mNumMode === 'keepA' ? B.contractNumber : A.contractNumber}, which goes inactive. Orders and invoices on either number keep counting.`}</p>
-            </div>
-          )}
+            );
+          })()}
 
           {mode === 'transfer' && A && (tTarget === 'new' || B) && (
             <div className="bg-white border border-[#141414] p-3 flex flex-wrap items-end gap-4">
