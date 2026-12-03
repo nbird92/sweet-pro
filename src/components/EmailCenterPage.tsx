@@ -628,7 +628,7 @@ export default function EmailCenterPage({ timeZone, requestToLocal, showApptTime
                                       <td className="p-2">{li.description || '—'}</td>
                                       <td className="p-2 font-mono">{li.itemNumber || '—'}</td>
                                       <td className="p-2 text-right font-mono">{li.quantity != null ? `${li.quantity}${li.unit ? ' ' + li.unit : ''}` : '—'}</td>
-                                      <td className="p-2 text-right font-mono">{typeof li.quantityMt === 'number' ? fmtN(li.quantityMt, 3) : '—'}</td>
+                                      <td className="p-2 text-right font-mono">{typeof li.quantityMt === 'number' ? fmtN(li.quantityMt, 2) : '—'}</td>
                                       <td className="p-2 text-right font-mono">{typeof li.pricePerMt === 'number' ? `$${li.pricePerMt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}</td>
                                     </tr>
                                   ))}

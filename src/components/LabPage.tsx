@@ -823,6 +823,14 @@ export default function LabPage({ lotCodes, sugarTypes, people, productGroups, c
   // Cell renderers used by both sugar-type column sets: '—' for empty values, and
   // a truncated note with a hover title.
   const dash = (v?: string) => v || '—';
+  // QTY MT is filled from the invoice's Quantity (MT): shown to two decimals like
+  // the invoice table. A non-numeric entry is shown as typed.
+  const qtyMtCell = (v?: string | number) => {
+    const raw = v == null ? '' : String(v).trim();
+    if (!raw) return '—';
+    const n = Number(raw.replace(/,/g, ''));
+    return Number.isFinite(n) ? n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : raw;
+  };
   const noteCell = (v?: string) => <span title={v} className="block max-w-[150px] truncate">{v || '—'}</span>;
 
   // The rendered column set for the selected sugar type. The Date column shows a
@@ -834,7 +842,7 @@ export default function LabPage({ lotCodes, sugarTypes, people, productGroups, c
     { key: 'customerPo', label: 'PO #', mono: true, render: (lc) => dash(lc.customerPo) },
     { key: 'bolNumber', label: 'BOL #', mono: true, render: (lc) => dash(lc.bolNumber || resolveLot?.(lc).bolNumber) },
     { key: 'customerName', label: 'Customer', render: (lc) => dash(lc.customerName || resolveLot?.(lc).customerName) },
-    { key: 'qtyMt', label: 'QTY MT', render: (lc) => dash(lc.qtyMt) },
+    { key: 'qtyMt', label: 'QTY MT', render: (lc) => qtyMtCell(lc.qtyMt) },
     { key: 'exitTime', label: 'Exit Time', render: (lc) => dash(lc.exitTime) },
     { key: 'lotNumber', label: 'Lot #', mono: true, bold: true, widthClass: 'min-w-[120px]' },
     { key: 'loadedFrom', label: 'Loaded From', render: (lc) => dash(lc.loadedFrom) },
@@ -860,7 +868,7 @@ export default function LabPage({ lotCodes, sugarTypes, people, productGroups, c
     { key: 'customerName', label: 'Customer', render: (lc) => dash(lc.customerName || resolveLot?.(lc).customerName) },
     { key: 'customerPo', label: 'PO #', mono: true, render: (lc) => dash(lc.customerPo) },
     { key: 'bolNumber', label: 'BOL #', mono: true, render: (lc) => dash(lc.bolNumber || resolveLot?.(lc).bolNumber) },
-    { key: 'qtyMt', label: 'QTY MT', render: (lc) => dash(lc.qtyMt) },
+    { key: 'qtyMt', label: 'QTY MT', render: (lc) => qtyMtCell(lc.qtyMt) },
     { key: 'arrivalTime', label: 'Arrival Time', render: (lc) => dash(lc.arrivalTime) },
     { key: 'exitTime', label: 'Exit Time', render: (lc) => dash(lc.exitTime) },
     { key: 'carrierName', label: 'Carrier Name', render: (lc) => dash(lc.carrierName) },

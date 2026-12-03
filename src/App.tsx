@@ -15209,7 +15209,7 @@ export default function App() {
               { key: 'splitNumber', label: 'Split #', mono: true, render: (t) => t.splitNumber || '—' },
               { key: 'lotCode', label: 'Lot Code', mono: true, render: (t) => t.lotCode || '—' },
               { key: 'countryOfOrigin', label: 'Country of Origin', render: (t) => t.countryOfOrigin || '—' },
-              { key: 'amount', label: 'QTY (MT)', align: 'right', bold: true, render: (t) => transferQtyMt(t.amount).toLocaleString(undefined, { maximumFractionDigits: 3 }) },
+              { key: 'amount', label: 'QTY (MT)', align: 'right', bold: true, render: (t) => fmtN(transferQtyMt(t.amount), 2) },
               { key: 'brix', label: 'Brix', render: (t) => t.brix || '—' },
               { key: 'silo', label: 'Silo', render: (t) => t.silo || '—' },
               { key: 'carrier', label: 'Carrier', render: (t) => singleCarrier(t.carrier) || '—' },
@@ -16212,7 +16212,7 @@ export default function App() {
                         <td className={`p-3 text-xs font-bold border-r border-[#141414]/10 ${totalWeight > 150 ? 'bg-red-50 text-red-700' : ''}`} title={totalWeight > 150 ? `${fmtN(totalWeight, 2)} MT — over 150 MT, likely a x1000 / unit-vs-MT glitch. Edit the order line to correct it.` : ''}>{fmtN((totalWeight * 1000), 0)}{totalWeight > 150 && <span className="ml-1" title="Implausible weight">⚠️</span>}</td>
                             ),
                             scaledQtyMt: (
-                        <td className="p-3 text-xs border-r border-[#141414]/10 font-mono">{typeof ord.scaledQtyMt === 'number' && ord.scaledQtyMt > 0 ? ord.scaledQtyMt.toLocaleString(undefined, { maximumFractionDigits: 3 }) : '—'}</td>
+                        <td className="p-3 text-xs border-r border-[#141414]/10 font-mono">{typeof ord.scaledQtyMt === 'number' && ord.scaledQtyMt > 0 ? fmtN(ord.scaledQtyMt, 2) : '—'}</td>
                             ),
                             po: (
                         <td className="p-3 text-xs border-r border-[#141414]/10">{ord.po || ordRes.po || '—'}</td>
@@ -19330,7 +19330,7 @@ export default function App() {
       // email previewer.
       const stockSelected = stockRows.filter(r => selectedStockRows.has(r.id));
       const stockSelectedTotalMt = stockSelected.reduce((s, r) => s + r.qtyMt, 0);
-      const fmtMt = (n: number) => n.toLocaleString(undefined, { minimumFractionDigits: 3, maximumFractionDigits: 3 });
+      const fmtMt = (n: number) => fmtN(n, 2);
       const emailCols: Array<[string, keyof StockRow]> = [
         ['Split', 'split'], ['Customer', 'customer'], ['Terminal', 'terminal'], ['Terminal Name', 'terminalName'],
         ['PO #', 'po'], ['Qty MT', 'qtyMt'], ['Packing', 'packing'], ['Warehouse', 'warehouse'], ['CMY', 'cmy'], ['Ship Date', 'shipDate'],
@@ -20799,7 +20799,7 @@ export default function App() {
                                 seeds these from resolveInvoiceRows) so the value matches
                                 the Invoice Details view and never jumps to catalog/order-
                                 derived numbers. */}
-                            <td className="p-3">{Number((item.qty || 0).toFixed(3))}</td>
+                            <td className="p-3">{Number((item.qty || 0).toFixed(2))}</td>
                             <td className="p-3">{fmtUnitKg(item.qty ? item.totalWeight / item.qty : item.netWeightPerUnit)}</td>
                             <td className="p-3 font-bold">{fmtN(item.totalWeight, 2)}</td>
                             <td className="p-3">{item.unitAmount ? `$${fmtN(item.unitAmount, 2)}` : '—'}</td>
@@ -21122,7 +21122,7 @@ export default function App() {
                         {rows.map(({ item, qtyUnits, weightPerUnit, totalWeight, unitAmount, mtAmount, lineAmount, contractNumber }) => (
                           <tr key={item.id} className="hover:bg-[#141414]/5">
                             <td className="p-3">{lineItemToShortform(item)}</td>
-                            <td className="p-3">{Number((qtyUnits || 0).toFixed(3))}</td>
+                            <td className="p-3">{Number((qtyUnits || 0).toFixed(2))}</td>
                             <td className="p-3">{fmtUnitKg(weightPerUnit)}</td>
                             <td className="p-3 font-bold">{fmtN(totalWeight, 2)}</td>
                             <td className="p-3">{unitAmount ? `$${fmtN(unitAmount, 2)}` : '—'}</td>
@@ -21135,7 +21135,7 @@ export default function App() {
                       <tfoot className="bg-[#F5F5F5] border-t border-[#141414]">
                         <tr>
                           <td className="p-3 font-bold">Total</td>
-                          <td className="p-3 font-bold">{totalQty}</td>
+                          <td className="p-3 font-bold">{Number((totalQty || 0).toFixed(2))}</td>
                           <td className="p-3"></td>
                           <td className="p-3 font-bold">{fmtN(totalWeightSum, 2)}</td>
                           <td className="p-3"></td>
@@ -21353,7 +21353,7 @@ export default function App() {
                       <tfoot className="bg-[#F5F5F5] border-t border-[#141414]">
                         <tr>
                           <td className="p-3 font-bold">Total</td>
-                          <td className="p-3 font-bold">{totalQty}</td>
+                          <td className="p-3 font-bold">{Number((totalQty || 0).toFixed(2))}</td>
                           <td className="p-3"></td>
                           <td className="p-3 font-bold">{fmtN(totalWeightSum, 2)}</td>
                           <td className="p-3"></td>
@@ -21850,7 +21850,7 @@ export default function App() {
                                 <td className="p-2">{li.productDisplayName || li.productName}</td>
                                 <td className="p-2 text-right font-mono">{li.qty}</td>
                                 <td className="p-2 text-right font-mono">{li.netWeightPerUnit}</td>
-                                <td className="p-2 text-right font-mono">{fmtN((li.totalWeight || 0), 3)}</td>
+                                <td className="p-2 text-right font-mono">{fmtN((li.totalWeight || 0), 2)}</td>
                                 <td className="p-2 text-right font-mono">{li.lineAmount ? `$${fmtN(li.lineAmount, 2)}` : '—'}</td>
                                 <td className="p-2 font-mono">{li.contractNumber || '—'}</td>
                               </tr>
@@ -22265,7 +22265,7 @@ export default function App() {
                         <SummaryRow label="PO Number" value={ord.po || '—'} mono />
                         <SummaryRow label="Contract #" value={contractNum || '—'} mono />
                         <SummaryRow label="Product(s)" value={productsList} />
-                        <SummaryRow label="Total Weight" value={`${totalWeightKg.toLocaleString(undefined, { maximumFractionDigits: 0 })} kg  (${fmtN(totalWeightMT, 3)} MT)`} mono />
+                        <SummaryRow label="Total Weight" value={`${totalWeightKg.toLocaleString(undefined, { maximumFractionDigits: 0 })} kg  (${fmtN(totalWeightMT, 2)} MT)`} mono />
                         <SummaryRow label="Shipment Date" value={ord.shipmentDate || '—'} />
                         <SummaryRow label="Delivery Date" value={ord.deliveryDate || '—'} />
                         <SummaryRow label="Carrier" value={ord.carrier || '—'} />
@@ -22370,7 +22370,7 @@ export default function App() {
                         <SummaryRow label="Contract #" value={contractNum || '—'} mono />
                         <SummaryRow label="Product" value={productToShortform(ship.product) || ship.product || '—'} />
                         <SummaryRow label="Ordered Qty (MT)" value={`${(ship.qty || 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}`} mono />
-                        <SummaryRow label="Scaled Qty → Invoiced (MT)" value={hasScaled ? `${scaled!.toLocaleString(undefined, { maximumFractionDigits: 3 })}` : 'MISSING'} mono bold />
+                        <SummaryRow label="Scaled Qty → Invoiced (MT)" value={hasScaled ? fmtN(scaled!, 2) : 'MISSING'} mono bold />
                         <SummaryRow label="Invoice Amount" value={hasScaled ? `$${invoiceAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${order?.currency || 'CAD'}` : '—'} bold />
                       </tbody>
                     </table>
@@ -23834,7 +23834,7 @@ export default function App() {
                               <td className="p-2">{s.time || '—'}</td>
                               <td className="p-2">{s.bay || '—'}</td>
                               <td className="p-2">{s.location || '—'}</td>
-                              <td className="p-2 text-right font-mono">{fmtN((s.qty || 0), 3)}</td>
+                              <td className="p-2 text-right font-mono">{fmtN((s.qty || 0), 2)}</td>
                               <td className="p-2">{s.carrier || '—'}</td>
                             </tr>
                           ))}
@@ -24072,7 +24072,7 @@ export default function App() {
                               <td className="p-2">{inv.customer}</td>
                               <td className="p-2">{inv.product}</td>
                               <td className="p-2 font-mono">{inv.po || '—'}</td>
-                              <td className="p-2 text-right font-mono">{fmtN((inv.qty || 0), 3)}</td>
+                              <td className="p-2 text-right font-mono">{fmtN((inv.qty || 0), 2)}</td>
                               <td className="p-2 text-right font-mono">{inv.pricePerMt ? `$${fmtN(inv.pricePerMt, 2)}` : '—'}</td>
                               <td className="p-2 text-right font-mono font-bold">${effectiveInvoiceAmount(inv).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                               <td className="p-2">{inv.date}</td>
@@ -24287,7 +24287,7 @@ export default function App() {
                             const weightKg = weightMt * 1000;
                             const qtyLabel = unitKg > 0
                               ? `${qty} × ${unitKg}kg`               // Totes: "30 × 1000kg"
-                              : `${fmtN(weightMt, 3)} MT`;          // Bulk/Liquid: MT
+                              : `${fmtN(weightMt, 2)} MT`;          // Bulk/Liquid: MT
                             const contract = o.contractNumber || li?.contractNumber || '';
                             return (
                               <tr key={o.id} className="border-b border-[#141414]/5 hover:bg-emerald-50/50">
@@ -24302,7 +24302,7 @@ export default function App() {
                                 <td className="p-2 text-right font-mono">{qtyLabel}</td>
                                 <td className="p-2 text-right font-mono font-bold">
                                   {weightKg.toLocaleString(undefined, { maximumFractionDigits: 2 })}
-                                  <span className="opacity-50 text-[10px] ml-1">({fmtN(weightMt, 3)} MT)</span>
+                                  <span className="opacity-50 text-[10px] ml-1">({fmtN(weightMt, 2)} MT)</span>
                                 </td>
                                 <td className="p-2">{o.carrier || '—'}</td>
                               </tr>
@@ -24532,7 +24532,7 @@ export default function App() {
                               <td className="p-2">{t.to}</td>
                               <td className="p-2">{t.product}</td>
                               <td className="p-2 font-mono">{t.po || '—'}</td>
-                              <td className="p-2 text-right font-mono">{fmtN((t.amount || 0), 3)}</td>
+                              <td className="p-2 text-right font-mono">{fmtN((t.amount || 0), 2)}</td>
                               <td className="p-2">{t.carrier || '—'}</td>
                               <td className="p-2">{t.shipmentDate}</td>
                               <td className="p-2">{t.arrivalDate || '—'}</td>

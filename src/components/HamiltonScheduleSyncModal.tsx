@@ -293,7 +293,7 @@ export default function HamiltonScheduleSyncModal({ onClose, existingShipments, 
                             <td className="p-2 font-mono">{r.po || '—'}</td>
                             <td className="p-2 font-mono">{r.bol || '—'}</td>
                             <td className="p-2 text-right font-mono">{r.qty || '—'}</td>
-                            <td className="p-2 text-right font-mono">{(r.shipment?.scaledQty ?? r.patch?.scaledQty ?? r.existing?.scaledQty) || '—'}</td>
+                            <td className="p-2 text-right font-mono">{(() => { const v = r.shipment?.scaledQty ?? r.patch?.scaledQty ?? r.existing?.scaledQty; return typeof v === 'number' && v ? v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : (v || '—'); })()}</td>
                             <td className="p-2">{r.carrier || '—'}</td>
                             <td className="p-2 text-[11px]">
                               {r.changes.map(c => (
