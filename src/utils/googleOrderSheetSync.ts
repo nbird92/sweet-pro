@@ -1989,12 +1989,28 @@ export interface InvoiceProductCorrection {
   beforeLines: string;
 }
 
+/** An existing invoice whose QTY (MT) differs from the sheet's. The sheet wins,
+ *  even over a value already on the invoice. */
+export interface InvoiceQtyOverwrite {
+  id: string;
+  invoiceNumber: string;
+  bolNumber: string;
+  /** The invoice's quantity when read: the overwrite applies only if unchanged since. */
+  fromQty: number;
+  toQty: number;
+  /** Set when the invoice's amount was price × the old quantity: it moves with it. */
+  fromAmount?: number;
+  toAmount?: number;
+}
+
 export interface InvoiceSyncResult {
   newInvoices: Invoice[];
   /** Existing invoices that had missing fields backfilled from the sheet. */
   updatedInvoices: Invoice[];
   /** Sync-imported invoices whose product disagrees with the sheet. */
   productCorrections?: InvoiceProductCorrection[];
+  /** Existing invoices whose QTY (MT) is replaced by the sheet's. */
+  qtyOverwrites?: InvoiceQtyOverwrite[];
   skipped: Array<{ tab: string; bolNumber: string; invoiceNumber: string; reason: string }>;
   errors: Array<{ tab: string; rowIdx: number; message: string }>;
 }
@@ -2012,7 +2028,7 @@ export function parsedRowsToInvoicesConfigured(
   const tabByName = new Map<string, ConfiguredTab>();
   for (const t of configured) tabByName.set(t.tabName, t);
 
-  const result: InvoiceSyncResult = { newInvoices: [], updatedInvoices: [], productCorrections: [], skipped: [], errors: [] };
+  const result: InvoiceSyncResult = { newInvoices: [], updatedInvoices: [], productCorrections: [], qtyOverwrites: [], skipped: [], errors: [] };
 
   // Does a set of line items describe the SAME product as the sheet row? Lines
   // inherited from the order on the same BOL used to win unconditionally, so a
@@ -2225,7 +2241,8 @@ export function parsedRowsToInvoicesConfigured(
       const lineItems = orderLinesOk ? linkedOrder!.lineItems : (builtLine ? [builtLine] : undefined);
 
       // 6. Existing invoice (matched by invoice NUMBER only)? Backfill its BLANK
-      //    fields from the sheet — never overwrite a value already present.
+      //    fields from the sheet — never overwrite a value already present,
+      //    EXCEPT QTY (MT): the sheet's quantity always wins.
       // Match by invoice NUMBER first; failing that, by BOL|numeric-PO against a
       // number-less in-app (Complete & Bill) invoice so its SI number is
       // backfilled here rather than a duplicate being created.
@@ -2258,11 +2275,36 @@ export function parsedRowsToInvoicesConfigured(
         // when the existing invoice is missing it (never overwrites a value).
         if (pricePerMt > 0 && blank(existingInv.pricePerMt)) patch.pricePerMt = pricePerMt;
         if (!existingInv.amount || existingInv.amount === 0) {
-          // Use the invoice's own $/MT when it has one, else the sheet's; × its qty.
+          // Use the invoice's own $/MT when it has one, else the sheet's; × the
+          // sheet's QTY (MT), which replaces the invoice's (below).
           const effPpm = (existingInv.pricePerMt && existingInv.pricePerMt > 0) ? existingInv.pricePerMt : pricePerMt;
-          const effQty = existingInv.qty || r.quantityMT;
-          const computed = Math.round(effPpm * effQty * 100) / 100;
+          const computed = Math.round(effPpm * r.quantityMT * 100) / 100;
           if (computed > 0) patch.amount = computed;
+        }
+        // QTY (MT) — the sheet wins, even over a value already on the invoice.
+        // An amount that was price × the old quantity is recomputed with it; an
+        // amount entered any other way is left alone.
+        let qtyOverwritten = false;
+        {
+          const sheetQty = Math.round(r.quantityMT * 1000) / 1000;
+          const curQty = Number(base.qty) || 0;
+          if (sheetQty > 0 && Math.abs(curQty - sheetQty) > 0.0005) {
+            patch.qty = sheetQty;
+            const ppm = Number(base.pricePerMt) || 0;
+            const curAmt = Number(base.amount) || 0;
+            const amountFollowsQty = ppm > 0 && curAmt > 0 && curQty > 0 && Math.abs(curAmt - Math.round(ppm * curQty * 100) / 100) <= 0.01;
+            const toAmount = amountFollowsQty ? Math.round(ppm * sheetQty * 100) / 100 : undefined;
+            if (toAmount != null) patch.amount = toAmount;
+            result.qtyOverwrites!.push({
+              id: existingInv.id,
+              invoiceNumber: existingInv.invoiceNumber || r.invoiceNumber,
+              bolNumber: existingInv.bolNumber,
+              fromQty: curQty,
+              toQty: sheetQty,
+              ...(toAmount != null ? { fromAmount: curAmt, toAmount } : {}),
+            });
+            qtyOverwritten = true;
+          }
         }
         // Line-item backfill from a matching order when the invoice has none.
         if ((!existingInv.lineItems || existingInv.lineItems.length === 0) && lineItems && lineItems.length) {
@@ -2291,7 +2333,7 @@ export function parsedRowsToInvoicesConfigured(
           });
           corrected = true;
         }
-        if (Object.keys(patch).length > 0) {
+        if (Object.keys(patch).length > 0 || qtyOverwritten) {
           merged.set(existingInv.id, stripUndefined({ ...base, ...patch }));
           updatedInvoiceIds.add(existingInv.id);
         } else if (corrected) {
