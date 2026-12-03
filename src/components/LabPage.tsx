@@ -212,13 +212,18 @@ function weekKeyOf(raw?: string): string {
 
 /** Rows the shipment / transfer picker draws at once. Shipments run to thousands,
  *  and drawing every one on each keystroke made the search lag badly: only the
- *  newest matches are drawn, and "Show more" extends the list. */
+ *  matches nearest today are drawn, and "Show more" extends the list. */
 const PICKER_PAGE = 100;
 
-/** Sort key, newest first: the row's date when it parses, else 0 (undated rows sink). */
-const pickerDateRank = (raw?: string): number => {
+/** Sort key, nearest today first: today's loads, then yesterday's and tomorrow's,
+ *  and so on outward (on a tie the earlier, already-loaded day wins). The lab links
+ *  a lot to the load in front of it, so newest-first would bury today under next
+ *  week's scheduled loads, most with no BOL yet. Undated rows sink to the end. */
+const pickerDateRank = (raw: string | undefined, todayMs: number): number => {
   const iso = toIsoDate(raw);
-  return iso ? Date.parse(iso) || 0 : 0;
+  const d = iso ? Date.parse(iso) : NaN;
+  if (!Number.isFinite(d)) return Number.POSITIVE_INFINITY;
+  return Math.abs(d - todayMs) + (d > todayMs ? 1 : 0);
 };
 
 /** The same array object while its items are unchanged. App passes the shipments
@@ -270,18 +275,20 @@ const ShipmentTransferPicker = memo(function ShipmentTransferPicker({ shipments,
     if (v === undefined) { v = shortProd(name); shortCache.set(k, v); }
     return v;
   };
+  // Midnight UTC of the local calendar day, matching Date.parse('YYYY-MM-DD').
+  const todayMs = useMemo(() => { const n = new Date(); return Date.UTC(n.getFullYear(), n.getMonth(), n.getDate()); }, []);
   const lc = (vals: (string | number | undefined)[]) => vals.map(v => (v == null ? '' : String(v)).toLowerCase()).join('\u0001');
 
   const shipmentIndex = useMemo(() => shipments
-    .map(s => { const short = shortOf(s.product); return { s, short, rank: pickerDateRank(s.date), text: lc([s.bol, s.po, s.customer, s.product, short, s.carrier, s.date, s.status]) }; })
-    .sort((a, b) => b.rank - a.rank),
+    .map(s => { const short = shortOf(s.product); return { s, short, rank: pickerDateRank(s.date, todayMs), text: lc([s.bol, s.po, s.customer, s.product, short, s.carrier, s.date, s.status]) }; })
+    .sort((a, b) => a.rank - b.rank),
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  [shipments, shortCache]);
+  [shipments, shortCache, todayMs]);
   const transferIndex = useMemo(() => transfers
-    .map(t => { const short = shortOf(t.product); return { t, short, rank: pickerDateRank(t.shipmentDate), text: lc([t.transferNumber, t.from, t.to, t.product, short, t.carrier, t.shipmentDate, t.lotCode, t.status, t.po]) }; })
-    .sort((a, b) => b.rank - a.rank),
+    .map(t => { const short = shortOf(t.product); return { t, short, rank: pickerDateRank(t.shipmentDate, todayMs), text: lc([t.transferNumber, t.from, t.to, t.product, short, t.carrier, t.shipmentDate, t.lotCode, t.status, t.po]) }; })
+    .sort((a, b) => a.rank - b.rank),
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  [transfers, shortCache]);
+  [transfers, shortCache, todayMs]);
 
   const shipmentMatches = useMemo(() => (q ? shipmentIndex.filter(r => r.text.includes(q)) : shipmentIndex), [shipmentIndex, q]);
   const transferMatches = useMemo(() => (q ? transferIndex.filter(r => r.text.includes(q)) : transferIndex), [transferIndex, q]);
@@ -389,7 +396,7 @@ const ShipmentTransferPicker = memo(function ShipmentTransferPicker({ shipments,
           )}
           {total > limit && (
             <div className="p-3 flex items-center justify-center gap-3 text-xs border-t border-[#141414]/10 bg-[#F5F5F5]">
-              <span className="opacity-60">Showing the newest {limit} of {total}. Type to narrow the list, or</span>
+              <span className="opacity-60">Showing the {limit} nearest today of {total}. Type to narrow the list, or</span>
               <button
                 onClick={() => setLimit(l => l + PICKER_PAGE * 2)}
                 className="px-3 py-1 border border-[#141414] text-[10px] font-bold uppercase hover:bg-[#141414] hover:text-[#E4E3E0] transition-colors"
