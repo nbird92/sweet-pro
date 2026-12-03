@@ -28,6 +28,18 @@ export interface CommodityConfig {
   paymentTerms?: string; // Payment terms (e.g. "Net 30", "2% / Net 15")
   customerDifferentialCadMt: number; // Customer-specific differential (CAD/MT)
   sugarLossPct?: number; // Sugar loss % — final price is multiplied by (1 + pct/100)
+  /** Quote tool: price the same quote over several periods (3, 6, 12 months …). */
+  isMultiTimeframe?: boolean;
+  /** The periods after the first; Timeframe 1 is contractStartDate..contractEndDate. */
+  extraTimeframes?: QuoteTimeframe[];
+}
+
+/** One extra Customer Quote period ("Mon YYYY" market months). Every other input
+ *  is shared; raws and FX are averaged over this period's months. */
+export interface QuoteTimeframe {
+  id: string;
+  startDate: string;
+  endDate: string;
 }
 
 export interface SKU {

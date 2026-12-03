@@ -82,7 +82,7 @@ import { generateBolPdf } from './bolPdf';
 import { generateCoaPdf, isLiquidSugar, resolveCoaSugarType } from './coaPdf';
 import { generateDocumentPackagePdf } from './documentPackagePdf';
 import { sendGmail, idempotencyKey } from './utils/sendEmail';
-import type { EmailDocumentType, CustomerImportRules } from './types';
+import type { EmailDocumentType, CustomerImportRules, QuoteTimeframe } from './types';
 // Full-page components are code-split (React.lazy) so their code loads only when
 // the page is first opened, shrinking the initial bundle. Rendered inside one
 // <Suspense> at the renderContent() call site.
@@ -608,6 +608,21 @@ function SampleRequestModal({ sample, setSample, title, onSave, onSubmitRequest,
       </motion.div>
     </motion.div>
   );
+}
+
+/** Calendar months from start to end inclusive ("Mon YYYY" market months):
+ *  Jan 2027 → Mar 2027 = 3. 0 when either is missing or unreadable, or when
+ *  the end is before the start. */
+function quoteMonthSpan(start?: string, end?: string): number {
+  const MO = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+  const key = (m?: string) => {
+    const t = (m || '').trim().toLowerCase();
+    const mi = MO.findIndex(x => t.startsWith(x));
+    const y = parseInt(t.split(/\s+/).pop() || '', 10);
+    return mi >= 0 && y ? y * 12 + mi : NaN;
+  };
+  const a = key(start), b = key(end);
+  return Number.isFinite(a) && Number.isFinite(b) && b >= a ? b - a + 1 : 0;
 }
 
 function SalesLeadModal({ lead, setLead, onSubmit, onClose, title, productOptions, savedProductName, locations, salesPeople, newLeadFollowUp, setNewLeadFollowUp, onCreateCustomer, fiscalYears = [] }: {
@@ -10192,21 +10207,25 @@ export default function App() {
     sugarLossPct: 0
   });
 
-  // Auto-calculate market inputs based on contract dates
-  useEffect(() => {
-    if (marketData.length === 0 || !config.contractStartDate || !config.contractEndDate) return;
+  /** Average #11 raws (USD/cwt, 2 dp) and USD/CAD FX (4 dp) over the market
+   *  months start..end: each month's live terminal price / forward FX, else the
+   *  stored market-table value. Fills the quote's Raw Price and FX for its
+   *  contract period, and prices each extra timeframe the same way. null when
+   *  either month isn't on the board. */
+  const marketRawFxForRange = (startMonth?: string, endMonth?: string): { raw: number; fx: number } | null => {
+    if (marketData.length === 0 || !startMonth || !endMonth) return null;
 
     const months = marketData.map(d => d.Month || d.month).filter(Boolean);
-    const startIndex = months.indexOf(config.contractStartDate);
-    const endIndex = months.indexOf(config.contractEndDate);
+    const startIndex = months.indexOf(startMonth);
+    const endIndex = months.indexOf(endMonth);
 
-    if (startIndex === -1 || endIndex === -1) return;
+    if (startIndex === -1 || endIndex === -1) return null;
 
     const start = Math.min(startIndex, endIndex);
     const end = Math.max(startIndex, endIndex);
     const range = marketData.slice(start, end + 1);
 
-    if (range.length === 0) return;
+    if (range.length === 0) return null;
 
     const firstRow = marketData[0];
     const monthKeyCalc = Object.keys(firstRow).find(k => k.toLowerCase() === 'month') || Object.keys(firstRow).find(k => k.toLowerCase() === 'date');
@@ -10238,16 +10257,21 @@ export default function App() {
         return acc + (val || 0);
       }, 0) / range.length;
 
-      const newRaw = Math.round(avgRaw * 100) / 100;
-      const newFx = Math.round(avgFx * 10000) / 10000;
+      return { raw: Math.round(avgRaw * 100) / 100, fx: Math.round(avgFx * 10000) / 10000 };
+    }
+    return null;
+  };
 
-      if (newRaw !== config.rawPriceUsdCwt || newFx !== config.fxRate) {
-        setConfig(prev => ({
-          ...prev,
-          rawPriceUsdCwt: newRaw,
-          fxRate: newFx
-        }));
-      }
+  // Auto-calculate market inputs based on contract dates
+  useEffect(() => {
+    const r = marketRawFxForRange(config.contractStartDate, config.contractEndDate);
+    if (!r) return;
+    if (r.raw !== config.rawPriceUsdCwt || r.fx !== config.fxRate) {
+      setConfig(prev => ({
+        ...prev,
+        rawPriceUsdCwt: r.raw,
+        fxRate: r.fx
+      }));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config.contractStartDate, config.contractEndDate, marketData, liveSugar, fxForwards, monthTerminalMap]);
@@ -13581,8 +13605,12 @@ export default function App() {
     const lead = cust ? undefined : selectedQuoteLead;
     const sku = skus.find(s => s.id === selectedSkuId) || skus[0];
     if ((!cust && !lead) || !sku) { setErrorBox('Select a customer and product before saving the quote.'); return; }
+    // Multiple Timeframes: one saved quote per timeframe, each a complete quote
+    // for its own period, so each shows on its own row and books on its own.
+    const stamp = Date.now();
+    const buildSavedQuote = (config: CommodityConfig, calculations: ReturnType<typeof quoteCalcFor>, n: number): SavedQuote => {
     const quote: SavedQuote = {
-      id: `QUOTE-${Date.now()}`,
+      id: n > 1 ? `QUOTE-${stamp}-${n}` : `QUOTE-${stamp}`,
       savedAt: new Date().toISOString(),
       savedBy: user?.displayName || user?.email || undefined,
       product: calculations.productPrices.filter(pp => pp.key).map(pp => pp.label).join(', ')
@@ -13631,7 +13659,8 @@ export default function App() {
     // Input snapshot for Book Contract (JSON round-trip drops undefined values,
     // which Firestore rejects). Live market values are left out on purpose.
     {
-      const { rawPriceUsdCwt: _raw, fxRate: _fx, ...inputConfig } = config;
+      // The timeframe list stays out: booking a saved quote restores its one period.
+      const { rawPriceUsdCwt: _raw, fxRate: _fx, isMultiTimeframe: _multi, extraTimeframes: _tfs, ...inputConfig } = config;
       quote.inputs = JSON.parse(JSON.stringify({
         config: inputConfig,
         products: config.isAddProduct ? quoteProducts.filter(pp => pp.key).map(({ key, value, label, differentialCadMt }) => ({ key, value, label, differentialCadMt })) : [],
@@ -13639,13 +13668,16 @@ export default function App() {
     }
     // Firestore rejects undefined values — drop them.
     (Object.keys(quote) as (keyof SavedQuote)[]).forEach(k => { if (quote[k] === undefined) delete quote[k]; });
+    return quote;
+    };
+    const newQuotes = quoteTimeframes.map(tf => buildSavedQuote(tf.config, tf.calc, tf.index));
     if (lead) {
       // A prospect's quotes are kept on its Sales Lead record.
-      const updatedLead: SalesLead = { ...lead, savedQuotes: [quote, ...(lead.savedQuotes || [])] };
+      const updatedLead: SalesLead = { ...lead, savedQuotes: [...newQuotes, ...(lead.savedQuotes || [])] };
       setSalesLeads(prev => prev.map(l => l.id === lead.id ? updatedLead : l));
       saveNow(COLLECTIONS.salesLeads, [updatedLead]);
     } else if (cust) {
-      const updated: Customer = { ...cust, savedQuotes: [quote, ...(cust.savedQuotes || [])] };
+      const updated: Customer = { ...cust, savedQuotes: [...newQuotes, ...(cust.savedQuotes || [])] };
       setCustomers(prev => prev.map(c => c.id === cust.id ? updated : c));
       saveNow(COLLECTIONS.customers, [updated]);
     }
@@ -13852,7 +13884,10 @@ export default function App() {
     return m;
   }, [customers]);
 
-  const calculations = useMemo(() => {
+  /** The quote's price build-up for one set of inputs. Called with the page's
+   *  config (Timeframe 1) and once per extra timeframe (its own months' raws
+   *  and FX, every other input the same). */
+  const quoteCalcFor = useCallback((config: CommodityConfig) => {
     const mtToCwt = 22.0462;
     const fx = config.fxRate || 1;
     
@@ -13984,7 +14019,78 @@ export default function App() {
       freightCost: convert(freightCost),
       totalSupplyChainCostPerMt: convert(totalSupplyChainCostPerMt)
     };
-  }, [config, selectedSkuId, skus, qaProducts, freightRates, supplyChain, quoteProducts]);
+  }, [selectedSkuId, skus, qaProducts, freightRates, supplyChain, quoteProducts]);
+  const calculations = useMemo(() => quoteCalcFor(config), [quoteCalcFor, config]);
+
+  // ── Multiple Timeframes ──────────────────────────────────────────────────
+  // Timeframe 1 is the page's Contract Start / End (with its Raw Price and FX
+  // fields). Each extra timeframe copies every input and swaps in its own
+  // months' average raws and FX. One that isn't ready (a month missing, or not
+  // on the #11 board) is left out of the quote and flagged under its dates.
+  type QuoteTimeframeCalc = {
+    id: string; index: number; startDate: string; endDate: string; months: number;
+    config: CommodityConfig; calc: ReturnType<typeof quoteCalcFor>;
+  };
+  const extraTimeframeStatus = useMemo(() => {
+    const out = new Map<string, { config: CommodityConfig | null; note: string }>();
+    for (const tf of config.extraTimeframes || []) {
+      if (!tf.startDate || !tf.endDate) { out.set(tf.id, { config: null, note: 'Pick a start and an end month.' }); continue; }
+      if (quoteMonthSpan(tf.startDate, tf.endDate) < 1) { out.set(tf.id, { config: null, note: 'The end month is before the start month.' }); continue; }
+      const mkt = marketRawFxForRange(tf.startDate, tf.endDate);
+      if (!mkt) { out.set(tf.id, { config: null, note: 'No #11 market prices for these months, so this timeframe is left out of the quote.' }); continue; }
+      out.set(tf.id, {
+        config: { ...config, contractStartDate: tf.startDate, contractEndDate: tf.endDate, rawPriceUsdCwt: mkt.raw, fxRate: mkt.fx },
+        note: `Raws USD $${fmtN(mkt.raw, 2)}/cwt · FX ${fmtN(mkt.fx, 4)}, averaged over ${quoteMonthSpan(tf.startDate, tf.endDate)} month(s)`,
+      });
+    }
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [config, marketData, liveSugar, fxForwards, monthTerminalMap]);
+  const quoteTimeframes = useMemo((): QuoteTimeframeCalc[] => {
+    const first: QuoteTimeframeCalc = {
+      id: 'tf-1', index: 1, startDate: config.contractStartDate || '', endDate: config.contractEndDate || '',
+      months: quoteMonthSpan(config.contractStartDate, config.contractEndDate), config, calc: calculations,
+    };
+    if (!config.isMultiTimeframe) return [first];
+    const rest: QuoteTimeframeCalc[] = [];
+    for (const tf of config.extraTimeframes || []) {
+      const cfg = extraTimeframeStatus.get(tf.id)?.config;
+      if (!cfg) continue;
+      rest.push({ id: tf.id, index: rest.length + 2, startDate: tf.startDate, endDate: tf.endDate, months: quoteMonthSpan(tf.startDate, tf.endDate), config: cfg, calc: quoteCalcFor(cfg) });
+    }
+    return [first, ...rest];
+  }, [config, calculations, extraTimeframeStatus, quoteCalcFor]);
+  const timeframeTitle = (tf: { index: number; months: number }) =>
+    `Timeframe ${tf.index}${tf.months ? ` · ${tf.months} month${tf.months === 1 ? '' : 's'}` : ''}`;
+  /** A new timeframe: Timeframe 1's start, ending three months after the last one. */
+  const addQuoteTimeframe = () => setConfig(prev => {
+    const months = contractMonthOptions.map(o => o.value);
+    const extras = prev.extraTimeframes || [];
+    const lastEnd = (extras.length ? extras[extras.length - 1].endDate : prev.contractEndDate) || '';
+    const start = prev.contractStartDate && months.includes(prev.contractStartDate) ? prev.contractStartDate : '';
+    const li = months.indexOf(lastEnd);
+    const end = li >= 0 ? months[Math.min(months.length - 1, li + 3)] : '';
+    return { ...prev, extraTimeframes: [...extras, { id: `TF-${Date.now()}`, startDate: start, endDate: end }] };
+  });
+  const updateQuoteTimeframe = (id: string, patch: Partial<QuoteTimeframe>) =>
+    setConfig(prev => ({ ...prev, extraTimeframes: (prev.extraTimeframes || []).map(t => t.id === id ? { ...t, ...patch } : t) }));
+  const removeQuoteTimeframe = (id: string) =>
+    setConfig(prev => ({ ...prev, extraTimeframes: (prev.extraTimeframes || []).filter(t => t.id !== id) }));
+  /** Book an extra timeframe: it swaps places with Timeframe 1 (the period Create
+   *  Contract books), and the confirmation opens on it. */
+  const bookQuoteTimeframe = (id: string) => {
+    setConfig(prev => {
+      const tf = (prev.extraTimeframes || []).find(t => t.id === id);
+      if (!tf) return prev;
+      return {
+        ...prev,
+        contractStartDate: tf.startDate,
+        contractEndDate: tf.endDate,
+        extraTimeframes: (prev.extraTimeframes || []).map(t => t.id === id ? { ...t, startDate: prev.contractStartDate || '', endDate: prev.contractEndDate || '' } : t),
+      };
+    });
+    setShowContractConfirm(true);
+  };
 
   const handleSort = (key: string) => {
     setSortConfig(prev => {
@@ -19865,11 +19971,32 @@ export default function App() {
                 </select>
               </div>
 
+              <div className={`space-y-2 ${config.isMultiTimeframe ? 'md:col-span-2' : ''}`}>
+                <div className="flex items-center justify-between">
+                  <label className="text-[10px] uppercase font-bold opacity-60"
+                    title="Price the same quote over several periods, e.g. 3, 6 and 12 months. Every other input stays the same; raw sugar and FX are averaged over each period's months.">
+                    Multiple Timeframes
+                  </label>
+                  <button
+                    onClick={() => {
+                      // Turning it on with no extra periods starts one.
+                      if (!config.isMultiTimeframe && !(config.extraTimeframes || []).length) addQuoteTimeframe();
+                      handleToggleChange('isMultiTimeframe');
+                    }}
+                    title="Add more contract periods to this quote"
+                    className={`w-10 h-5 rounded-full relative transition-colors ${config.isMultiTimeframe ? 'bg-[#141414]' : 'bg-slate-300'}`}
+                  >
+                    <div className={`absolute top-1 w-3 h-3 bg-white rounded-full transition-colors ${config.isMultiTimeframe ? 'left-6' : 'left-1'}`} />
+                  </button>
+                </div>
+                {config.isMultiTimeframe && (
+                  <div className="text-[10px] font-black uppercase tracking-widest">{timeframeTitle(quoteTimeframes[0])}</div>
+                )}
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-1">
                   <label className="text-[10px] uppercase font-bold opacity-60">Contract Start</label>
-                  <select 
-                    value={config.contractStartDate} 
+                  <select
+                    value={config.contractStartDate}
                     onChange={(e) => handleInputChange('contractStartDate', e.target.value)}
                     className="w-full bg-[#F5F5F5] border border-[#141414] p-2 text-xs focus:outline-none"
                   >
@@ -19892,6 +20019,51 @@ export default function App() {
                     ))}
                   </select>
                 </div>
+              </div>
+                {config.isMultiTimeframe && (
+                  <div className="space-y-3 pt-1">
+                    {(config.extraTimeframes || []).map((tf, i) => {
+                      const status = extraTimeframeStatus.get(tf.id);
+                      const span = quoteMonthSpan(tf.startDate, tf.endDate);
+                      return (
+                        <div key={tf.id} className="border-t border-[#141414]/15 pt-3 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[10px] font-black uppercase tracking-widest">{timeframeTitle({ index: i + 2, months: span })}</span>
+                            <button onClick={() => removeQuoteTimeframe(tf.id)} className="p-1 text-red-500 hover:bg-red-50 transition-colors" title="Remove this timeframe">
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-2 gap-4">
+                            {(['startDate', 'endDate'] as const).map(field => (
+                              <div key={field} className="space-y-1">
+                                <label className="text-[10px] uppercase font-bold opacity-60">{field === 'startDate' ? 'Start' : 'End'}</label>
+                                <select
+                                  value={tf[field]}
+                                  onChange={(e) => updateQuoteTimeframe(tf.id, { [field]: e.target.value })}
+                                  className="w-full bg-[#F5F5F5] border border-[#141414] p-2 text-xs focus:outline-none"
+                                >
+                                  <option value="">Select Month</option>
+                                  {contractMonthOptions.map(o => (
+                                    <option key={o.value} value={o.value}>{o.label}</option>
+                                  ))}
+                                </select>
+                              </div>
+                            ))}
+                          </div>
+                          {status && (
+                            <div className={`text-[10px] ${status.config ? 'opacity-60' : 'text-amber-700 font-bold'}`}>{status.note}</div>
+                          )}
+                        </div>
+                      );
+                    })}
+                    <button
+                      onClick={addQuoteTimeframe}
+                      className="w-full py-2 border border-dashed border-[#141414] text-[10px] font-bold uppercase flex items-center justify-center gap-1.5 hover:bg-[#141414] hover:text-[#E4E3E0] transition-colors"
+                    >
+                      <Plus size={12} /> Add Timeframe
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div className="space-y-1">
@@ -20205,9 +20377,9 @@ export default function App() {
           <section className="bg-white border border-[#141414] overflow-hidden shadow-[4px_4px_0px_0px_rgba(20,20,20,1)]">
             <div className="bg-[#141414] text-[#E4E3E0] p-4 flex justify-between items-center">
               <h2 className="text-xs font-bold uppercase tracking-widest">Cost Breakdown Analysis</h2>
-              <div className="text-[10px] italic">Calculated for {customer}</div>
+              <div className="text-[10px] italic">Calculated for {customer}{config.isMultiTimeframe ? ` · ${timeframeTitle(quoteTimeframes[0])}` : ''}</div>
             </div>
-            
+
             <div className="divide-y divide-[#141414]">
               <DataRow label={`Raw Sugar (USD/CWT)`} value={`${fmtN(config.rawPriceUsdCwt, 2)}`} />
               <DataRow label={`Ocean Freight (USD/MT)`} value={`${fmtN(calculations.oceanFreightUsd, 2)}`} />
@@ -20283,6 +20455,74 @@ export default function App() {
               )}
             </div>
           </section>
+
+          {/* Multiple Timeframes — the same quote priced for each period */}
+          {config.isMultiTimeframe && (
+            <section className="bg-white border border-[#141414] overflow-hidden shadow-[4px_4px_0px_0px_rgba(20,20,20,1)]">
+              <div className="bg-[#141414] text-[#E4E3E0] p-4 flex justify-between items-center gap-3">
+                <h2 className="text-xs font-bold uppercase tracking-widest">Quote by Timeframe</h2>
+                <div className="text-[10px] italic text-right">Same inputs · raw sugar and FX averaged over each period</div>
+              </div>
+              <div className="divide-y-2 divide-[#141414]">
+                {quoteTimeframes.map(tf => {
+                  const c = tf.calc;
+                  const cs = c.currencySymbol;
+                  const lines = c.productPrices.filter(pp => pp.key);
+                  return (
+                    <div key={tf.id} className="p-4 space-y-3">
+                      <div className="flex items-baseline justify-between gap-3 border-b border-[#141414] pb-2">
+                        <div className="text-sm font-black uppercase tracking-wide">{timeframeTitle(tf)}</div>
+                        <div className="text-[10px] font-bold opacity-70 whitespace-nowrap">{tf.startDate || '—'} → {tf.endDate || '—'}</div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-[11px]">
+                        <span className="opacity-60">Raw Sugar (USD/CWT)</span><span className="text-right font-mono">{fmtN(tf.config.rawPriceUsdCwt, 2)}</span>
+                        <span className="opacity-60">FX (USD/CAD)</span><span className="text-right font-mono">{fmtN(tf.config.fxRate, 4)}</span>
+                        <span className="opacity-60">Total Cost of Raws ({cs}/MT)</span><span className="text-right font-mono">{fmtN(c.totalCostOfRawsCad, 2)}</span>
+                        <span className="opacity-60">FCA {tf.config.origin} Bulk ({cs}/MT)</span><span className="text-right font-mono">{fmtN(tf.config.origin === 'Vancouver' ? c.fcaVancouverBulk : c.fcaHamiltonBulk, 2)}</span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-3 bg-[#F5F5F5] p-3">
+                        <div>
+                          <div className="text-[9px] uppercase opacity-50">{lines.length ? 'Base Rate (MT)' : 'Final Rate (MT)'}</div>
+                          <div className="text-base font-black">{cs} ${fmtN(c.finalMt, 2)}</div>
+                        </div>
+                        <div>
+                          <div className="text-[9px] uppercase opacity-50">Unit Price ({c.selectedSku.netWeightKg ? `${c.selectedSku.netWeightKg}kg` : 'MT'})</div>
+                          <div className="text-base font-black">{cs} ${fmtN(c.perUnit, 2)}</div>
+                        </div>
+                        <div>
+                          <div className="text-[9px] uppercase opacity-50">Total ({tf.config.volumeMt} MT)</div>
+                          <div className="text-base font-black">{cs} ${fmtN(c.totalQuoteValue, 2)}</div>
+                        </div>
+                      </div>
+                      {lines.length > 0 && (
+                        <table className="w-full text-[11px] border border-[#141414]/15">
+                          <thead className="bg-[#F5F5F5] text-[9px] uppercase">
+                            <tr><th className="p-1.5 text-left">Product</th><th className="p-1.5 text-right">Final Rate ({cs}/MT)</th><th className="p-1.5 text-right">Unit Price</th></tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#141414]/10">
+                            {lines.map(pp => (
+                              <tr key={pp.id}>
+                                <td className="p-1.5 font-bold">{pp.label}</td>
+                                <td className="p-1.5 text-right font-mono font-bold">{cs} ${fmtN(pp.finalMt, 2)}</td>
+                                <td className="p-1.5 text-right font-mono">{cs} ${fmtN(pp.perUnit, 2)}{pp.netKg > 0 ? ` / ${pp.netKg}kg` : ' / MT'}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      )}
+                      {tf.index > 1 && (
+                        <button onClick={() => bookQuoteTimeframe(tf.id)}
+                          title="Swaps this period with Timeframe 1 (the period a contract is booked for) and opens Create Contract"
+                          className="text-[10px] font-bold uppercase underline decoration-dotted opacity-70 hover:opacity-100">
+                          Book this timeframe
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
 
           {/* Footer Info */}
           <div className="flex items-center gap-4 text-[10px] opacity-50 italic p-4 border border-dashed border-[#141414]">
@@ -22727,6 +22967,11 @@ export default function App() {
                 <div className="text-xs leading-relaxed opacity-70 italic">
                   Review the quote details below. Clicking "Confirm &amp; Create" finalizes these parameters into a binding contract record.
                 </div>
+                {config.isMultiTimeframe && quoteTimeframes.length > 1 && (
+                  <div className="text-xs border border-amber-400 bg-amber-50 text-amber-900 px-3 py-2">
+                    This books <b>Timeframe 1</b> only ({config.contractStartDate || '—'} → {config.contractEndDate || '—'}). To book another period, use "Book this timeframe" on it in Quote by Timeframe.
+                  </div>
+                )}
 
                 {/* Two-up: Contract Terms + Product / Logistics */}
                 <div className="grid grid-cols-2 gap-6">
@@ -22969,12 +23214,15 @@ export default function App() {
             if (config.isDelivered) lines.push(`Destination: ${config.destination}`);
             lines.push(`Volume: ${config.volumeMt} MT`);
             lines.push(`Currency: ${config.currency}`);
+            // Multiple Timeframes: raw sugar, the period and the prices move into
+            // a block per timeframe below; the rest is shared.
+            const multi = config.isMultiTimeframe && quoteTimeframes.length > 1;
             // Quote details (toggle): the cost build-up behind the price.
             if (emailShowDetails) {
-              lines.push(`Raw Sugar (USD/CWT): $${fmtN(config.rawPriceUsdCwt, 2)}`);
+              if (!multi) lines.push(`Raw Sugar (USD/CWT): $${fmtN(config.rawPriceUsdCwt, 2)}`);
               lines.push(`Ocean Freight (USD/MT): $${fmtN(calculations.oceanFreightUsd, 2)}`);
             }
-            if (config.contractStartDate) lines.push(`Contract Period: ${config.contractStartDate} to ${config.contractEndDate || 'TBD'}`);
+            if (!multi && config.contractStartDate) lines.push(`Contract Period: ${config.contractStartDate} to ${config.contractEndDate || 'TBD'}`);
             const emailPaymentTerms = config.paymentTerms || customers.find(c => c.name === customer)?.defaultPaymentTerms;
             if (emailPaymentTerms) {
               lines.push(`Payment Terms: ${emailPaymentTerms}`);
@@ -22992,20 +23240,38 @@ export default function App() {
             };
             const priceLine = (mt: number, perUnit: number, word: string) =>
               `${cs} $${fmtN(mt, 2)}/MT${word ? ` | ${cs} $${fmtN(perUnit, 2)}/${word}` : ''}`;
-            if (emailProducts.length) {
-              if (emailShowDetails) lines.push(`Base Price (Bulk): ${cs} $${fmtN(calculations.finalMt, 2)}/MT`);
-              for (const pp of emailProducts) {
-                const qa = qaProducts.find(q => q.id === pp.key);
-                const sk = skus.find(x => x.id === (qa?.skuId || pp.key));
-                const word = unitWord(qa?.productFormat || sk?.productFormat, pp.netKg);
-                lines.push(emailProducts.length > 1
-                  ? `Price — ${pp.label}: ${priceLine(pp.finalMt, pp.perUnit, word)}`
-                  : `Price: ${priceLine(pp.finalMt, pp.perUnit, word)}`);
+            const priceLines = (calc: typeof calculations, indent = '') => {
+              const out: string[] = [];
+              const prods = calc.productPrices.filter(pp => pp.key);
+              if (prods.length) {
+                if (emailShowDetails) out.push(`${indent}Base Price (Bulk): ${cs} $${fmtN(calc.finalMt, 2)}/MT`);
+                for (const pp of prods) {
+                  const qa = qaProducts.find(q => q.id === pp.key);
+                  const sk = skus.find(x => x.id === (qa?.skuId || pp.key));
+                  const word = unitWord(qa?.productFormat || sk?.productFormat, pp.netKg);
+                  out.push(prods.length > 1
+                    ? `${indent}Price — ${pp.label}: ${priceLine(pp.finalMt, pp.perUnit, word)}`
+                    : `${indent}Price: ${priceLine(pp.finalMt, pp.perUnit, word)}`);
+                }
+              } else {
+                const qa = qaProducts.find(q => q.skuId === emailSku.id);
+                const word = unitWord(qa?.productFormat || emailSku.productFormat, emailSku.netWeightKg || qa?.netWeightKg);
+                out.push(`${indent}Price: ${priceLine(calc.finalMt, calc.perUnit, word)}`);
               }
+              return out;
+            };
+            if (multi) {
+              lines.push('');
+              lines.push('PRICING BY TIMEFRAME');
+              lines.push('-------------------------------------');
+              quoteTimeframes.forEach((tf, i) => {
+                if (i > 0) lines.push('');
+                lines.push(`${timeframeTitle(tf).toUpperCase()}: ${tf.startDate || 'TBD'} to ${tf.endDate || 'TBD'}`);
+                if (emailShowDetails) lines.push(`  Raw Sugar (USD/CWT): $${fmtN(tf.config.rawPriceUsdCwt, 2)}`);
+                lines.push(...priceLines(tf.calc, '  '));
+              });
             } else {
-              const qa = qaProducts.find(q => q.skuId === emailSku.id);
-              const word = unitWord(qa?.productFormat || emailSku.productFormat, emailSku.netWeightKg || qa?.netWeightKg);
-              lines.push(`Price: ${priceLine(calculations.finalMt, calculations.perUnit, word)}`);
+              lines.push(...priceLines(calculations));
             }
             lines.push('');
             lines.push('Please let us know if you have any questions or would like to proceed.');
