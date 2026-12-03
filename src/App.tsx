@@ -610,7 +610,7 @@ function SampleRequestModal({ sample, setSample, title, onSave, onSubmitRequest,
   );
 }
 
-function SalesLeadModal({ lead, setLead, onSubmit, onClose, title, productOptions, locations, salesPeople, newLeadFollowUp, setNewLeadFollowUp, onCreateCustomer, fiscalYears = [] }: {
+function SalesLeadModal({ lead, setLead, onSubmit, onClose, title, productOptions, savedProductName, locations, salesPeople, newLeadFollowUp, setNewLeadFollowUp, onCreateCustomer, fiscalYears = [] }: {
   lead: SalesLead; setLead: (l: SalesLead) => void; onSubmit: () => void; onClose: () => void; title: string;
   /** Convert this lead into a Customer (Edit mode only). */
   onCreateCustomer?: () => void;
@@ -620,6 +620,9 @@ function SalesLeadModal({ lead, setLead, onSubmit, onClose, title, productOption
    *  are format-only ("Bulk"/"Tote"), so labelling by name showed the first
    *  product with that name (every bulk product read "LC325"). */
   productOptions: Array<{ key: string; value: string; label: string; names: string[] }>;
+  /** Full product name the Sales Leads table shows for this lead. Picks the same
+   *  product for an older lead saved without a catalog key ("Bag", "Bulk"). */
+  savedProductName?: string;
   locations: Location[]; salesPeople: Person[];
   newLeadFollowUp: Record<string, { date: string; description: string; infoSent: string }>;
   setNewLeadFollowUp: React.Dispatch<React.SetStateAction<Record<string, { date: string; description: string; infoSent: string }>>>;
@@ -649,8 +652,10 @@ function SalesLeadModal({ lead, setLead, onSubmit, onClose, title, productOption
                 // with no key matches only on its exact short form or full name.
                 const opts = productOptions;
                 const savedName = (lead.product || '').trim().toLowerCase();
+                const shownName = (savedProductName || '').trim().toLowerCase();
                 const selKey = (lead.productKey && opts.some(o => o.key === lead.productKey) && lead.productKey)
                   || (savedName ? opts.find(o => o.names.includes(savedName))?.key : '')
+                  || (!lead.productKey && shownName ? opts.find(o => o.names.includes(shownName))?.key : '')
                   || (lead.product ? '_saved' : '');
                 return (
                   <select value={selKey} onChange={(e) => {
@@ -662,7 +667,7 @@ function SalesLeadModal({ lead, setLead, onSubmit, onClose, title, productOption
                     <option value="">Select product</option>
                     {opts.map(o => <option key={o.key} value={o.key}>{o.label}</option>)}
                     {/* Keep an already-saved product visible when editing an old lead. */}
-                    {selKey === '_saved' && <option value="_saved">{lead.product} (saved)</option>}
+                    {selKey === '_saved' && <option value="_saved">{savedProductName || lead.product} (saved)</option>}
                   </select>
                 );
               })()}</div>
@@ -17060,7 +17065,7 @@ export default function App() {
             {editingLeadCard && (
               <SalesLeadModal lead={editingLeadCard} setLead={setEditingLeadCard as (l: SalesLead) => void} title="Edit Sales Lead" fiscalYears={fiscalYears} onClose={() => setEditingLeadCard(null)}
                 onCreateCustomer={() => createCustomerFromLead(editingLeadCard)}
-                productOptions={leadProductOptions(editingLeadCard)} locations={locations} salesPeople={salesPeople}
+                productOptions={leadProductOptions(editingLeadCard)} savedProductName={leadProductName(editingLeadCard)} locations={locations} salesPeople={salesPeople}
                 newLeadFollowUp={newLeadFollowUp} setNewLeadFollowUp={setNewLeadFollowUp}
                 onSubmit={() => {
                   setSalesLeads(salesLeads.map(l => l.id === editingLeadCard.id ? editingLeadCard : l));
