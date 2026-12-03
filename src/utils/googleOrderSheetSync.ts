@@ -465,6 +465,23 @@ export function resolveCustomer(raw: string, customers: Customer[]): string {
   return m ? m.name : raw;
 }
 
+/** The ONE customer a stored name belongs to, or null when the name is unknown
+ *  or could be more than one customer. Exact match first (name, ITAS name or
+ *  customer number, ignoring case, spacing and punctuation); otherwise a name that
+ *  contains, or sits inside, exactly one customer's name or ITAS name ("WONDER" →
+ *  WONDER BRANDS, "REIDS" → REIDS DAIRY). Stricter than resolveCustomer, which
+ *  takes the first loose hit, because this one is used to rewrite saved records. */
+export function resolveCustomerStrict(raw: string, customers: Customer[]): Customer | null {
+  const norm = (s: string | undefined) => (s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const n = norm(raw);
+  if (n.length < 3) return null;
+  const exact = customers.filter(c => norm(c.name) === n || itasNamesOf(c).some(x => norm(x) === n) || norm(c.customerNumber) === n);
+  if (exact.length) return exact.length === 1 ? exact[0] : null;
+  const contains = (a: string, b: string) => a.length >= 3 && b.length >= 3 && (a.includes(b) || b.includes(a));
+  const loose = customers.filter(c => contains(norm(c.name), n) || itasNamesOf(c).some(x => contains(norm(x), n)));
+  return loose.length === 1 ? loose[0] : null;
+}
+
 export function resolveCarrier(raw: string, carriers: Carrier[]): string {
   if (!raw) return raw;
   const norm = raw.trim().toLowerCase();

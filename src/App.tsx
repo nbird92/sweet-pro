@@ -167,7 +167,7 @@ import {
   type SheetImportConfig,
   type ConfiguredTab,
   type ColumnMap,
-  type ShipmentScheduleConfig, unitizedProductName } from './utils/googleOrderSheetSync';
+  type ShipmentScheduleConfig, unitizedProductName, resolveCustomerStrict } from './utils/googleOrderSheetSync';
 import {
   fileToUpload,
   extractPOs,
@@ -9837,6 +9837,48 @@ export default function App() {
     console.log(`[totes] added the per-unit weight to ${fixed.length} imported tote order(s): ${fixed.map(o => o.bolNumber || o.po).join(', ')}`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orders, user, lastSynced]);
+
+  // CUSTOMER NAME REPAIR. Invoices and orders store the customer by NAME, and
+  // renaming a customer (WONDER → WONDER BRANDS, REIDS → REIDS DAIRY, WINLAND
+  // (ED SMITH) → WINLAND …) left the older records on the old name. Those match
+  // no customer, so they vanished from the customer's Sales Data, sales report and
+  // forecast actuals (Wonder Brands showed nothing for Jan–Jun 2026). A record
+  // whose name isn't a customer's exact name is moved to the ONE customer it
+  // belongs to (resolveCustomerStrict); an unknown or ambiguous name is left as
+  // it is. Converges, and also catches any later rename.
+  useEffect(() => {
+    if (!user || !lastSynced || !customers.length) return;
+    // Compared trimmed: a customer saved with a trailing space still owns its records.
+    const names = new Set(customers.map(c => (c.name || '').trim()));
+    const memo = new Map<string, string | null>();
+    const canonical = (raw?: string): string | null => {
+      const k = (raw || '').trim();
+      if (!k || names.has(k)) return null;
+      if (!memo.has(k)) {
+        const c = resolveCustomerStrict(k, customers);
+        memo.set(k, c && c.name.trim() !== k ? c.name : null);
+      }
+      return memo.get(k) ?? null;
+    };
+    const fixedInv: Invoice[] = [];
+    for (const inv of invoices) { const to = canonical(inv.customer); if (to) fixedInv.push({ ...inv, customer: to }); }
+    const fixedOrd: Order[] = [];
+    for (const o of orders) { const to = canonical(o.customer); if (to) fixedOrd.push({ ...o, customer: to }); }
+    if (!fixedInv.length && !fixedOrd.length) return;
+    const moves = [...memo.entries()].filter(([, to]) => to).map(([from, to]) => `${from} → ${to}`);
+    if (fixedInv.length) {
+      const byId = new Map(fixedInv.map(i => [i.id, i] as const));
+      setInvoices(prev => prev.map(i => byId.get(i.id) || i));
+      saveNow(COLLECTIONS.invoices, fixedInv);
+    }
+    if (fixedOrd.length) {
+      const byId = new Map(fixedOrd.map(o => [o.id, o] as const));
+      setOrders(prev => prev.map(o => byId.get(o.id) || o));
+      saveNow(COLLECTIONS.orders, fixedOrd);
+    }
+    console.log(`[customers] moved ${fixedInv.length} invoice(s) and ${fixedOrd.length} order(s) to the current customer name: ${moves.join('; ')}`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [invoices, orders, customers, user, lastSynced]);
 
   // ── Departments (People page table) ────────────────────────────────────
   // Every department name in use: the built-ins, the table, and any value a
