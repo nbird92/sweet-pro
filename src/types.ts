@@ -1413,11 +1413,16 @@ export interface SalesLead {
   source?: string;
   /** Quotes saved for this prospect from the Customer Quote page. */
   savedQuotes?: SavedQuote[];
-  /** Catalog key (QA product id, else SKU id) of the selected product —
-   *  `product` holds the format-only catalog name ("Bulk"), shared by many. */
+  /** Catalog key (QA product id, else SKU id) of the selected product. The
+   *  source of truth: `product` holds its short form (GC100, LC325) for leads
+   *  saved since Dec 2026, the format-only catalog name ("Bulk") on older ones. */
   productKey?: string;
   /** FiscalYear.id the lead belongs to. Unset = derived from createdAt. */
   fiscalYearId?: string;
+  /** Expected margin (CAD/MT), like Contract.margin. */
+  margin?: number;
+  /** Ocean freight on the raw sugar (USD/MT), like Contract.oceanFreightUsdMt. */
+  oceanFreightUsdMt?: number;
 }
 
 export const INITIAL_SALES_LEADS: SalesLead[] = [];

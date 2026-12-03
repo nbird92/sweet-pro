@@ -610,15 +610,17 @@ function SampleRequestModal({ sample, setSample, title, onSave, onSubmitRequest,
   );
 }
 
-function SalesLeadModal({ lead, setLead, onSubmit, onClose, title, qaProducts, skus, locations, salesPeople, newLeadFollowUp, setNewLeadFollowUp, toShortform, onCreateCustomer, fiscalYears = [] }: {
+function SalesLeadModal({ lead, setLead, onSubmit, onClose, title, productOptions, locations, salesPeople, newLeadFollowUp, setNewLeadFollowUp, onCreateCustomer, fiscalYears = [] }: {
   lead: SalesLead; setLead: (l: SalesLead) => void; onSubmit: () => void; onClose: () => void; title: string;
   /** Convert this lead into a Customer (Edit mode only). */
   onCreateCustomer?: () => void;
   fiscalYears?: FiscalYear[];
-  qaProducts: QAProduct[]; skus: SKU[]; locations: Location[]; salesPeople: Person[];
-  /** App's shortform renderer — raw SKU/QA names are format-only ("Bulk"/"Tote"),
-   *  so dropdown labels render through this (values stay the stored names). */
-  toShortform?: (name: string | undefined) => string;
+  /** Product choices from App (leadProductOptions): one per catalog product,
+   *  labelled with its short form and keyed by catalog id. The raw SKU/QA names
+   *  are format-only ("Bulk"/"Tote"), so labelling by name showed the first
+   *  product with that name (every bulk product read "LC325"). */
+  productOptions: Array<{ key: string; value: string; label: string; names: string[] }>;
+  locations: Location[]; salesPeople: Person[];
   newLeadFollowUp: Record<string, { date: string; description: string; infoSent: string }>;
   setNewLeadFollowUp: React.Dispatch<React.SetStateAction<Record<string, { date: string; description: string; infoSent: string }>>>;
 }) {
@@ -626,28 +628,6 @@ function SalesLeadModal({ lead, setLead, onSubmit, onClose, title, qaProducts, s
   const activeLocations = React.useMemo(
     () => locations.filter(l => l.active !== false),
     [locations]
-  );
-  // Products sited at a retired location shouldn't be offered on a lead. This
-  // component sits OUTSIDE App(), so it can't use the app-level helpers — same
-  // rule, computed locally, and fails open on a blank/unknown location.
-  const isInactiveLoc = React.useMemo(() => {
-    const keys = new Set(
-      locations
-        .filter(l => l.active === false)
-        .flatMap(l => [l.name, l.locationCode])
-        .filter(Boolean)
-        .map(v => String(v).trim().toLowerCase())
-    );
-    return (loc?: string) => {
-      const n = (loc || '').trim().toLowerCase();
-      return n ? keys.has(n) : false;
-    };
-  }, [locations]);
-  const leadQaProducts = qaProducts.filter(
-    qp => !isInactiveLoc(qp.location || skus.find(s => s.id === qp.skuId)?.location)
-  );
-  const leadSkus = skus.filter(
-    s => !qaProducts.some(qp => qp.skuName === s.name) && !isInactiveLoc(s.location)
   );
   return (
     <div className="fixed inset-0 z-[200] flex items-center-safe justify-center p-6 bg-[#141414]/80 backdrop-blur-md overflow-y-auto">
@@ -665,14 +645,12 @@ function SalesLeadModal({ lead, setLead, onSubmit, onClose, title, qaProducts, s
             <div><label className="text-[10px] uppercase font-bold opacity-60 block mb-1">Product</label>
               {(() => {
                 // Keyed by catalog id: names ("Bulk") are shared by many products,
-                // so selecting by name saved/showed the wrong one.
-                const label = (n: string) => (toShortform ? (toShortform(n) || n) : n);
-                const opts = [
-                  ...leadQaProducts.map(qp => ({ key: qp.id, value: qp.skuName, label: label(qp.skuName) })),
-                  ...leadSkus.map(s => ({ key: s.id, value: s.name, label: label(s.name) })),
-                ].sort((a, b) => a.label.localeCompare(b.label));
+                // so selecting by name saved/showed the wrong one. An older lead
+                // with no key matches only on its exact short form or full name.
+                const opts = productOptions;
+                const savedName = (lead.product || '').trim().toLowerCase();
                 const selKey = (lead.productKey && opts.some(o => o.key === lead.productKey) && lead.productKey)
-                  || opts.find(o => o.value === lead.product)?.key
+                  || (savedName ? opts.find(o => o.names.includes(savedName))?.key : '')
                   || (lead.product ? '_saved' : '');
                 return (
                   <select value={selKey} onChange={(e) => {
@@ -684,7 +662,7 @@ function SalesLeadModal({ lead, setLead, onSubmit, onClose, title, qaProducts, s
                     <option value="">Select product</option>
                     {opts.map(o => <option key={o.key} value={o.key}>{o.label}</option>)}
                     {/* Keep an already-saved product visible when editing an old lead. */}
-                    {selKey === '_saved' && <option value="_saved">{label(lead.product)} (inactive)</option>}
+                    {selKey === '_saved' && <option value="_saved">{lead.product} (saved)</option>}
                   </select>
                 );
               })()}</div>
@@ -708,6 +686,14 @@ function SalesLeadModal({ lead, setLead, onSubmit, onClose, title, qaProducts, s
                 <option value="Closed Won">Closed Won</option>
                 <option value="Closed Lost">Closed Lost</option>
               </select></div>
+          </div>
+          <div className="grid grid-cols-2 gap-4">
+            <div><label className="text-[10px] uppercase font-bold opacity-60 block mb-1">Margin (CAD/MT)</label>
+              <DecimalInput value={lead.margin} onValue={(v) => setLead({ ...lead, margin: v })} placeholder="0.00"
+                className="w-full px-3 py-2 border border-[#141414] bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#141414]" /></div>
+            <div><label className="text-[10px] uppercase font-bold opacity-60 block mb-1">Ocean Freight (USD/MT)</label>
+              <DecimalInput value={lead.oceanFreightUsdMt} onValue={(v) => setLead({ ...lead, oceanFreightUsdMt: v === undefined || v < 0 ? undefined : v })} placeholder="0.00"
+                className="w-full px-3 py-2 border border-[#141414] bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#141414]" /></div>
           </div>
           <div className="grid grid-cols-2 gap-4">
           <div><label className="text-[10px] uppercase font-bold opacity-60 block mb-1">Sales Person</label>
@@ -16921,6 +16907,44 @@ export default function App() {
       const leadProductName = (l: SalesLead) =>
         (l.productKey && leadProductOpts.find(o => o.key === l.productKey)?.label)
         || productToLongform(l.product) || l.product || '';
+      // Product choices for the Add/Edit Lead modal: one per catalog product,
+      // labelled with its short form (GC100, 20kg GC100, LC325), worked out from
+      // the catalog KEY. The catalog names are format-only ("Bulk", "Tote"), and
+      // labelling by name gave every bulk product the first one's short form.
+      // Products at an inactive site are left out unless the lead already has
+      // one; repeats of the same product (same short form, name and site) show
+      // once. A short form shared by different products adds the full name, and
+      // the site when that is still not enough.
+      const leadProductOptions = (current?: SalesLead | null) => {
+        const curKey = current?.productKey || '';
+        const rows: Array<{ key: string; value: string; short: string; long: string; location: string }> = [];
+        const seen = new Set<string>();
+        const ordered = [...leadProductOpts].sort((a, b) => (a.key === curKey ? -1 : b.key === curKey ? 1 : 0));
+        for (const o of ordered) {
+          const isCur = !!curKey && o.key === curKey;
+          if (!isCur && isInactiveLocation(o.location)) continue;
+          const short = shortFormForKey(o.key) || o.label;
+          const id = `${short}|${o.label}|${(o.location || '').trim().toLowerCase()}`;
+          if (!isCur && seen.has(id)) continue;
+          seen.add(id);
+          rows.push({ key: o.key, value: short, short, long: o.label, location: o.location || '' });
+        }
+        const count = (f: (r: typeof rows[number]) => string) => {
+          const m = new Map<string, Set<string>>();
+          for (const r of rows) { const k = f(r); m.set(k, (m.get(k) || new Set()).add(r.key)); }
+          return (r: typeof rows[number]) => m.get(f(r))?.size || 0;
+        };
+        const shortCount = count(r => r.short);
+        const shortLongCount = count(r => `${r.short}|${r.long}`);
+        return rows
+          .map(r => {
+            let label = r.short;
+            if (shortCount(r) > 1 && r.long && r.long !== r.short) label = `${r.short} — ${r.long}`;
+            if (shortLongCount(r) > 1 && r.location) label = `${label} (${r.location})`;
+            return { key: r.key, value: r.value, label, names: [r.short, r.long].map(n => n.trim().toLowerCase()).filter(Boolean) };
+          })
+          .sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
+      };
       const filteredLeads = getSortedAndFilteredData<SalesLead>(
         leadsInFy.map(l => ({ ...l, product: leadProductName(l) })),
         ['customerName', 'product', 'location', 'status'],
@@ -16934,6 +16958,8 @@ export default function App() {
           { header: 'Customer', key: 'customerName' },
           { header: 'Product', key: 'product' },
           { header: 'Volume (MT)', key: 'volume', format: 'number' },
+          { header: 'Margin (CAD/MT)', key: 'margin', format: 'number' },
+          { header: 'Ocean Freight (USD/MT)', key: 'oceanFreightUsdMt', format: 'number' },
           { header: 'Location', key: 'location' },
           { header: 'Sales Person', key: 'salesPersonName' },
           { header: 'Contact Name', key: 'contactName' },
@@ -16999,6 +17025,8 @@ export default function App() {
               { key: 'customerName', label: 'Customer', bold: true },
               { key: 'product', label: 'Product', sortValue: l => leadProductName(l), render: l => leadProductName(l) || '—' },
               { key: 'volume', label: 'Volume (MT)', align: 'right', mono: true, bold: true, sortValue: l => l.volume || 0 },
+              { key: 'margin', label: 'Margin (CAD/MT)', align: 'right', mono: true, sortValue: l => l.margin ?? -Infinity, render: l => typeof l.margin === 'number' ? fmtN(l.margin, 2) : '—' },
+              { key: 'oceanFreightUsdMt', label: 'Ocean Freight (USD/MT)', align: 'right', mono: true, sortValue: l => l.oceanFreightUsdMt ?? -Infinity, render: l => typeof l.oceanFreightUsdMt === 'number' ? fmtN(l.oceanFreightUsdMt, 2) : '—' },
               { key: 'location', label: 'Location', render: l => l.location || '—' },
               { key: 'salespersonId', label: 'Sales Person', sortValue: l => people.find(p => p.id === l.salespersonId)?.name || '', render: l => people.find(p => p.id === l.salespersonId)?.name || '—' },
               { key: 'status', label: 'Status', render: l => <span className="px-2 py-0.5 rounded-full font-bold uppercase text-[8px]" style={{ backgroundColor: getStatusColor(l.status).bg, color: getStatusColor(l.status).text }}>{l.status}</span> },
@@ -17016,7 +17044,7 @@ export default function App() {
           <AnimatePresence>
             {showAddLeadModal && (
                 <SalesLeadModal lead={newLeadData} setLead={setNewLeadData} title="Add Sales Lead" fiscalYears={fiscalYears} onClose={() => setShowAddLeadModal(false)}
-                  qaProducts={qaProducts} skus={skus} locations={locations} salesPeople={salesPeople} toShortform={productToShortform}
+                  productOptions={leadProductOptions(newLeadData)} locations={locations} salesPeople={salesPeople}
                   newLeadFollowUp={newLeadFollowUp} setNewLeadFollowUp={setNewLeadFollowUp}
                   onSubmit={() => {
                     if (!newLeadData.customerName) { alert('Please enter a customer name'); return; }
@@ -17031,7 +17059,7 @@ export default function App() {
             {editingLeadCard && (
               <SalesLeadModal lead={editingLeadCard} setLead={setEditingLeadCard as (l: SalesLead) => void} title="Edit Sales Lead" fiscalYears={fiscalYears} onClose={() => setEditingLeadCard(null)}
                 onCreateCustomer={() => createCustomerFromLead(editingLeadCard)}
-                qaProducts={qaProducts} skus={skus} locations={locations} salesPeople={salesPeople} toShortform={productToShortform}
+                productOptions={leadProductOptions(editingLeadCard)} locations={locations} salesPeople={salesPeople}
                 newLeadFollowUp={newLeadFollowUp} setNewLeadFollowUp={setNewLeadFollowUp}
                 onSubmit={() => {
                   setSalesLeads(salesLeads.map(l => l.id === editingLeadCard.id ? editingLeadCard : l));
