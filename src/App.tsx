@@ -16913,8 +16913,8 @@ export default function App() {
       // labelling by name gave every bulk product the first one's short form.
       // Products at an inactive site are left out unless the lead already has
       // one; repeats of the same product (same short form, name and site) show
-      // once. A short form shared by different products adds the full name, and
-      // the site when that is still not enough.
+      // once. A short form shared by differently named products adds the full
+      // name; the same product at two sites adds the site.
       const leadProductOptions = (current?: SalesLead | null) => {
         const curKey = current?.productKey || '';
         const rows: Array<{ key: string; value: string; short: string; long: string; location: string }> = [];
@@ -16934,12 +16934,13 @@ export default function App() {
           for (const r of rows) { const k = f(r); m.set(k, (m.get(k) || new Set()).add(r.key)); }
           return (r: typeof rows[number]) => m.get(f(r))?.size || 0;
         };
-        const shortCount = count(r => r.short);
+        const longNamesPerShort = new Map<string, Set<string>>();
+        for (const r of rows) longNamesPerShort.set(r.short, (longNamesPerShort.get(r.short) || new Set()).add(r.long));
         const shortLongCount = count(r => `${r.short}|${r.long}`);
         return rows
           .map(r => {
             let label = r.short;
-            if (shortCount(r) > 1 && r.long && r.long !== r.short) label = `${r.short} — ${r.long}`;
+            if ((longNamesPerShort.get(r.short)?.size || 0) > 1 && r.long && r.long !== r.short) label = `${r.short} — ${r.long}`;
             if (shortLongCount(r) > 1 && r.location) label = `${label} (${r.location})`;
             return { key: r.key, value: r.value, label, names: [r.short, r.long].map(n => n.trim().toLowerCase()).filter(Boolean) };
           })
