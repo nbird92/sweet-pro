@@ -2282,13 +2282,17 @@ export function parsedRowsToInvoicesConfigured(
           if (computed > 0) patch.amount = computed;
         }
         // QTY (MT) — the sheet wins, even over a value already on the invoice.
-        // An amount that was price × the old quantity is recomputed with it; an
-        // amount entered any other way is left alone.
+        // Compared at two decimals (how QTY (MT) is shown): the sheet carries a
+        // third decimal (19.071) on invoices stored as 19.07, and rewriting
+        // those would only shift their amounts by cents. An amount that was
+        // price × the old quantity is recomputed with it; an amount entered any
+        // other way is left alone.
         let qtyOverwritten = false;
         {
           const sheetQty = Math.round(r.quantityMT * 1000) / 1000;
           const curQty = Number(base.qty) || 0;
-          if (sheetQty > 0 && Math.abs(curQty - sheetQty) > 0.0005) {
+          const at2 = (n: number) => Math.round(n * 100) / 100;
+          if (sheetQty > 0 && at2(curQty) !== at2(sheetQty)) {
             patch.qty = sheetQty;
             const ppm = Number(base.pricePerMt) || 0;
             const curAmt = Number(base.amount) || 0;

@@ -24621,7 +24621,12 @@ export default function App() {
                                   : (inv.qty ? fmtN(inv.qty, 2) : '—');
                               })()}</td>
                               <td className="p-2 text-right font-mono">{inv.pricePerMt ? `$${fmtN(inv.pricePerMt, 2)}` : '—'}</td>
-                              <td className="p-2 text-right font-mono font-bold">${effectiveInvoiceAmount(inv).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                              <td className="p-2 text-right font-mono font-bold whitespace-nowrap">{(() => {
+                                const q = (invoiceSyncPreview.qtyOverwrites || []).find(x => x.id === inv.id);
+                                return q && q.toAmount != null
+                                  ? <span className="text-amber-700" title="Recomputed: price × the sheet's QTY (MT)">${fmtN(q.fromAmount || 0, 2)} → ${fmtN(q.toAmount, 2)}</span>
+                                  : `$${effectiveInvoiceAmount(inv).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+                              })()}</td>
                             </tr>
                           ))}
                         </tbody>
