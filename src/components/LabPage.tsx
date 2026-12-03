@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef, useContext } from 'react';
+import React, { useState, useMemo, useRef, useContext, useCallback, useDeferredValue, memo } from 'react';
 import { LotCode, SugarType, Person, ProductGroup, Shipment, Transfer, Customer, Carrier, SKU } from '../types';
 import { Plus, X, Trash2, Search, Upload, Download, FlaskConical, ShieldAlert, FileText, ChevronDown, ChevronUp, SlidersHorizontal, RotateCcw, ArrowUp, ArrowDown } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
@@ -210,6 +210,198 @@ function weekKeyOf(raw?: string): string {
   return `${isoWeekYear(iso)}-W${String(getWeekNumber(iso)).padStart(2, '0')}`;
 }
 
+/** Rows the shipment / transfer picker draws at once. Shipments run to thousands,
+ *  and drawing every one on each keystroke made the search lag badly: only the
+ *  newest matches are drawn, and "Show more" extends the list. */
+const PICKER_PAGE = 100;
+
+/** Sort key, newest first: the row's date when it parses, else 0 (undated rows sink). */
+const pickerDateRank = (raw?: string): number => {
+  const iso = toIsoDate(raw);
+  return iso ? Date.parse(iso) || 0 : 0;
+};
+
+/** The same array object while its items are unchanged. App passes the shipments
+ *  as a fresh [...hamilton, ...vancouver] on every render, which would otherwise
+ *  rebuild the picker's search index on every app update. */
+function useSameArray<T>(arr: T[]): T[] {
+  const ref = useRef(arr);
+  const prev = ref.current;
+  if (prev !== arr && (prev.length !== arr.length || arr.some((x, i) => x !== prev[i]))) ref.current = arr;
+  return ref.current;
+}
+
+const statusChip = (status: string | undefined, kind: 'shipment' | 'transfer') => {
+  const st = (status || '').toLowerCase();
+  const cls = st === 'completed' ? 'bg-green-100 text-green-700'
+    : (kind === 'shipment' && st === 'in progress') || (kind === 'transfer' && st === 'in transit') ? 'bg-yellow-100 text-yellow-700'
+    : kind === 'shipment' && st === 'confirmed' ? 'bg-emerald-100 text-emerald-700'
+    : 'bg-slate-100 text-slate-700';
+  return <span className={`px-1.5 py-0.5 text-[9px] font-bold uppercase ${cls}`}>{status || '—'}</span>;
+};
+
+type ShipmentTransferPickerProps = {
+  shipments: Shipment[];
+  transfers: Transfer[];
+  shortProd: (name?: string) => string;
+  onSelectShipment: (s: Shipment) => void;
+  onSelectTransfer: (t: Transfer) => void;
+  onClose: () => void;
+};
+
+/** "Search Shipments & Transfers" window on the lot-code form. Its search box has
+ *  its own state, so typing re-renders only this window, not the whole Lab page;
+ *  each row's search text and short product name are built once per data change. */
+const ShipmentTransferPicker = memo(function ShipmentTransferPicker({ shipments, transfers, shortProd, onSelectShipment, onSelectTransfer, onClose }: ShipmentTransferPickerProps) {
+  const [query, setQuery] = useState('');
+  const [tab, setTab] = useState<'shipments' | 'transfers'>('shipments');
+  const [limit, setLimit] = useState(PICKER_PAGE);
+  // Filtering trails the typing, so each keystroke paints straight away.
+  const deferredQuery = useDeferredValue(query);
+  const q = deferredQuery.trim().toLowerCase();
+  const stale = query !== deferredQuery;
+
+  // Short product names are cached per product name: the resolver is costly and a
+  // handful of products repeat across thousands of loads.
+  const shortCache = useMemo(() => new Map<string, string>(), [shortProd]);
+  const shortOf = (name?: string): string => {
+    const k = name || '';
+    let v = shortCache.get(k);
+    if (v === undefined) { v = shortProd(name); shortCache.set(k, v); }
+    return v;
+  };
+  const lc = (vals: (string | number | undefined)[]) => vals.map(v => (v == null ? '' : String(v)).toLowerCase()).join('\u0001');
+
+  const shipmentIndex = useMemo(() => shipments
+    .map(s => { const short = shortOf(s.product); return { s, short, rank: pickerDateRank(s.date), text: lc([s.bol, s.po, s.customer, s.product, short, s.carrier, s.date, s.status]) }; })
+    .sort((a, b) => b.rank - a.rank),
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  [shipments, shortCache]);
+  const transferIndex = useMemo(() => transfers
+    .map(t => { const short = shortOf(t.product); return { t, short, rank: pickerDateRank(t.shipmentDate), text: lc([t.transferNumber, t.from, t.to, t.product, short, t.carrier, t.shipmentDate, t.lotCode, t.status, t.po]) }; })
+    .sort((a, b) => b.rank - a.rank),
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  [transfers, shortCache]);
+
+  const shipmentMatches = useMemo(() => (q ? shipmentIndex.filter(r => r.text.includes(q)) : shipmentIndex), [shipmentIndex, q]);
+  const transferMatches = useMemo(() => (q ? transferIndex.filter(r => r.text.includes(q)) : transferIndex), [transferIndex, q]);
+  const total = tab === 'shipments' ? shipmentMatches.length : transferMatches.length;
+
+  const tabBtn = (key: 'shipments' | 'transfers', label: string) => (
+    <button
+      onClick={() => { setTab(key); setLimit(PICKER_PAGE); }}
+      className={`flex-1 px-4 py-2.5 text-xs font-bold uppercase tracking-widest transition-colors ${tab === key ? 'bg-[#141414] text-[#E4E3E0]' : 'bg-[#F5F5F5] text-[#141414] hover:bg-[#E4E3E0]'}`}
+    >{label}</button>
+  );
+  const th = (label: string, last = false) => <th className={`p-3${last ? '' : ' border-r border-[#141414]/10'}`}>{label}</th>;
+  const td = 'p-3 text-xs border-r border-[#141414]/10';
+  const selectBtn = (onClick: () => void) => (
+    <td className="p-3 text-xs">
+      <button
+        onClick={(e) => { e.stopPropagation(); onClick(); }}
+        className="px-3 py-1.5 bg-blue-600 text-white text-[10px] font-bold uppercase hover:bg-blue-700 transition-colors"
+      >Select</button>
+    </td>
+  );
+
+  return (
+    <div className="fixed inset-0 z-[400] flex items-center-safe justify-center p-6 bg-[#141414]/60 overflow-y-auto">
+      <motion.div
+        initial={{ scale: 0.9, opacity: 0 }}
+        animate={{ scale: 1, opacity: 1 }}
+        exit={{ scale: 0.9, opacity: 0 }}
+        className="bg-white border border-[#141414] shadow-[12px_12px_0px_0px_rgba(20,20,20,1)] max-w-4xl w-full overflow-hidden max-h-[85vh] flex flex-col"
+      >
+        <div className="bg-[#141414] text-[#E4E3E0] p-4 flex justify-between items-center shrink-0">
+          <h3 className="text-xs font-bold uppercase tracking-widest">Search Shipments & Transfers</h3>
+          <button onClick={onClose} className="hover:opacity-70"><X size={18} /></button>
+        </div>
+        {/* Tabs */}
+        <div className="flex border-b border-[#141414]/10 shrink-0">
+          {tabBtn('shipments', `Shipments (${shipmentMatches.length})`)}
+          {tabBtn('transfers', `Transfers (${transferMatches.length})`)}
+        </div>
+        <div className="p-4 border-b border-[#141414]/10 shrink-0">
+          <div className="flex items-center gap-2 bg-[#F5F5F5] border border-[#141414] px-3 py-2">
+            <Search size={14} className="opacity-40" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => { setQuery(e.target.value); setLimit(PICKER_PAGE); }}
+              className="flex-1 bg-transparent text-sm focus:outline-none"
+              placeholder={tab === 'shipments' ? 'Search by BOL, PO, customer, product, carrier, date, status...' : 'Search by transfer #, from, to, product, carrier, date...'}
+              autoFocus
+            />
+            {query && (
+              <button onClick={() => { setQuery(''); setLimit(PICKER_PAGE); }} className="opacity-40 hover:opacity-100"><X size={14} /></button>
+            )}
+          </div>
+        </div>
+        <div className={`flex-1 overflow-y-auto transition-opacity ${stale ? 'opacity-60' : ''}`}>
+          {tab === 'shipments' ? (
+          <table className="w-full text-left border-collapse">
+            <thead className="sticky top-0">
+              <tr className="bg-[#F5F5F5] text-[#141414] text-[10px] uppercase tracking-widest border-b border-[#141414]">
+                {th('BOL #')}{th('PO #')}{th('Customer')}{th('Product')}{th('Date')}{th('Carrier')}{th('Status')}{th('Select', true)}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#141414]/10">
+              {shipmentMatches.length === 0 ? (
+                <tr><td colSpan={8} className="p-8 text-center text-xs opacity-50">No shipments match your search.</td></tr>
+              ) : shipmentMatches.slice(0, limit).map(({ s, short }) => (
+                <tr key={s.id} className="hover:bg-blue-50 cursor-pointer" onClick={() => onSelectShipment(s)}>
+                  <td className={`${td} font-mono font-bold`}>{s.bol || '—'}</td>
+                  <td className={`${td} font-mono`}>{s.po || '—'}</td>
+                  <td className={td}>{s.customer || '—'}</td>
+                  <td className={td}>{short}</td>
+                  <td className={td}>{s.date || '—'}</td>
+                  <td className={td}>{s.carrier || '—'}</td>
+                  <td className={td}>{statusChip(s.status, 'shipment')}</td>
+                  {selectBtn(() => onSelectShipment(s))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          ) : (
+          <table className="w-full text-left border-collapse">
+            <thead className="sticky top-0">
+              <tr className="bg-[#F5F5F5] text-[#141414] text-[10px] uppercase tracking-widest border-b border-[#141414]">
+                {th('Transfer #')}{th('From')}{th('To')}{th('Product')}{th('Amount (MT)')}{th('Date')}{th('Status')}{th('Select', true)}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#141414]/10">
+              {transferMatches.length === 0 ? (
+                <tr><td colSpan={8} className="p-8 text-center text-xs opacity-50">No transfers match your search.</td></tr>
+              ) : transferMatches.slice(0, limit).map(({ t, short }) => (
+                <tr key={t.id} className="hover:bg-blue-50 cursor-pointer" onClick={() => onSelectTransfer(t)}>
+                  <td className={`${td} font-mono font-bold`}>{t.transferNumber || '—'}</td>
+                  <td className={td}>{t.from || '—'}</td>
+                  <td className={td}>{t.to || '—'}</td>
+                  <td className={td}>{short}</td>
+                  <td className={`${td} font-bold`}>{t.amount || '—'}</td>
+                  <td className={td}>{t.shipmentDate || '—'}</td>
+                  <td className={td}>{statusChip(t.status, 'transfer')}</td>
+                  {selectBtn(() => onSelectTransfer(t))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          )}
+          {total > limit && (
+            <div className="p-3 flex items-center justify-center gap-3 text-xs border-t border-[#141414]/10 bg-[#F5F5F5]">
+              <span className="opacity-60">Showing the newest {limit} of {total}. Type to narrow the list, or</span>
+              <button
+                onClick={() => setLimit(l => l + PICKER_PAGE * 2)}
+                className="px-3 py-1 border border-[#141414] text-[10px] font-bold uppercase hover:bg-[#141414] hover:text-[#E4E3E0] transition-colors"
+              >Show more</button>
+            </div>
+          )}
+        </div>
+      </motion.div>
+    </div>
+  );
+});
+
 export default function LabPage({ lotCodes, sugarTypes, people, productGroups, customers, carriers, skus, shipments, transfers, onUpdateLotCodes, onUpdateShipments, onSyncLotCodes, resolveLot, onPreviewCoa, productToShortform }: LabPageProps) {
   // Compact product display: shortform when the resolver is provided and matches.
   const shortProd = (name?: string) => (productToShortform ? productToShortform(name) : '') || name || '—';
@@ -220,8 +412,6 @@ export default function LabPage({ lotCodes, sugarTypes, people, productGroups, c
   const [clearAllConfirm, setClearAllConfirm] = useState(false);
   const [formData, setFormData] = useState({ ...EMPTY_FORM });
   const [showShipmentPicker, setShowShipmentPicker] = useState(false);
-  const [shipmentSearch, setShipmentSearch] = useState('');
-  const [pickerTab, setPickerTab] = useState<'shipments' | 'transfers'>('shipments');
   // Which week sections are open. Current week is open by default (a `collapse-<key>`
   // entry marks it as user-collapsed); other weeks open only when their key is present.
   const [expandedWeeks, setExpandedWeeks] = useState<Set<string>>(new Set());
@@ -304,43 +494,21 @@ export default function LabPage({ lotCodes, sugarTypes, people, productGroups, c
     return !!r && [r.bolNumber, r.customerName, r.trailerNumber].some(f => (f || '').toString().toLowerCase().includes(searchQ));
   });
 
-  // Filter shipments for the search picker
-  const filteredShipments = useMemo(() => {
-    if (!shipmentSearch.trim()) return shipments;
-    const q = shipmentSearch.toLowerCase();
-    return shipments.filter(s =>
-      (s.bol || '').toLowerCase().includes(q) ||
-      (s.po || '').toLowerCase().includes(q) ||
-      (s.customer || '').toLowerCase().includes(q) ||
-      (s.product || '').toLowerCase().includes(q) ||
-      (s.carrier || '').toLowerCase().includes(q) ||
-      (s.date || '').toLowerCase().includes(q) ||
-      (s.status || '').toLowerCase().includes(q)
-    );
-  }, [shipments, shipmentSearch]);
-
-  const filteredTransfers = useMemo(() => {
-    if (!shipmentSearch.trim()) return transfers;
-    const q = shipmentSearch.toLowerCase();
-    return transfers.filter(t =>
-      (t.transferNumber || '').toLowerCase().includes(q) ||
-      (t.from || '').toLowerCase().includes(q) ||
-      (t.to || '').toLowerCase().includes(q) ||
-      (t.product || '').toLowerCase().includes(q) ||
-      (t.carrier || '').toLowerCase().includes(q) ||
-      (t.shipmentDate || '').toLowerCase().includes(q) ||
-      (t.lotCode || '').toLowerCase().includes(q) ||
-      (t.status || '').toLowerCase().includes(q)
-    );
-  }, [transfers, shipmentSearch]);
-
   const handleSelectTransfer = (t: Transfer) => {
     // The transfer number links it (its booked shipment carries it as the BOL);
     // the PO field takes the transfer's own PO — never its lot code.
     setFormData({ ...formData, bolNumber: t.transferNumber || '', customerPo: t.po || '' });
     setShowShipmentPicker(false);
-    setShipmentSearch('');
   };
+
+  // Stable props for the memoized picker: it reads the latest handlers through a
+  // ref, so the window doesn't re-render whenever the Lab page does.
+  const pickerLatest = useRef({ shortProd, handleSelectShipment: (_s: Shipment) => {}, handleSelectTransfer });
+  const pickerShortProd = useCallback((name?: string) => pickerLatest.current.shortProd(name), []);
+  const pickerSelectShipment = useCallback((sh: Shipment) => pickerLatest.current.handleSelectShipment(sh), []);
+  const pickerSelectTransfer = useCallback((t: Transfer) => pickerLatest.current.handleSelectTransfer(t), []);
+  const pickerClose = useCallback(() => setShowShipmentPicker(false), []);
+  const pickerShipments = useSameArray(shipments);
 
   // CSV Import
   const handleCsvImport = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -616,8 +784,8 @@ export default function LabPage({ lotCodes, sugarTypes, people, productGroups, c
   const handleSelectShipment = (s: Shipment) => {
     setFormData({ ...formData, bolNumber: s.bol || '', customerPo: s.po || '' });
     setShowShipmentPicker(false);
-    setShipmentSearch('');
   };
+  pickerLatest.current = { shortProd, handleSelectShipment, handleSelectTransfer };
 
   const isOpen = isAdding || !!editingLot;
   const modalTitle = editingLot ? 'Edit Lot Code' : 'Add New Lot Code';
@@ -992,7 +1160,7 @@ export default function LabPage({ lotCodes, sugarTypes, people, productGroups, c
                   <div className="flex items-center justify-between">
                     <span className="text-[10px] uppercase font-bold text-blue-800">Shipment Link</span>
                     <button
-                      onClick={() => { setShowShipmentPicker(true); setShipmentSearch(''); }}
+                      onClick={() => setShowShipmentPicker(true)}
                       className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 text-white text-[10px] font-bold uppercase hover:bg-blue-700 transition-colors"
                     >
                       <Search size={11} /> Search Shipments / Transfers
@@ -1333,134 +1501,14 @@ export default function LabPage({ lotCodes, sugarTypes, people, productGroups, c
       {/* Shipment Search Picker Modal */}
       <AnimatePresence>
         {showShipmentPicker && (
-          <div className="fixed inset-0 z-[400] flex items-center-safe justify-center p-6 bg-[#141414]/60 backdrop-blur-sm overflow-y-auto">
-            <motion.div
-              initial={{ scale: 0.9, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.9, opacity: 0 }}
-              className="bg-white border border-[#141414] shadow-[12px_12px_0px_0px_rgba(20,20,20,1)] max-w-4xl w-full overflow-hidden max-h-[85vh] flex flex-col"
-            >
-              <div className="bg-[#141414] text-[#E4E3E0] p-4 flex justify-between items-center shrink-0">
-                <h3 className="text-xs font-bold uppercase tracking-widest">Search Shipments & Transfers</h3>
-                <button onClick={() => { setShowShipmentPicker(false); setShipmentSearch(''); setPickerTab('shipments'); }} className="hover:opacity-70"><X size={18} /></button>
-              </div>
-              {/* Tabs */}
-              <div className="flex border-b border-[#141414]/10 shrink-0">
-                <button
-                  onClick={() => setPickerTab('shipments')}
-                  className={`flex-1 px-4 py-2.5 text-xs font-bold uppercase tracking-widest transition-colors ${pickerTab === 'shipments' ? 'bg-[#141414] text-[#E4E3E0]' : 'bg-[#F5F5F5] text-[#141414] hover:bg-[#E4E3E0]'}`}
-                >Shipments ({filteredShipments.length})</button>
-                <button
-                  onClick={() => setPickerTab('transfers')}
-                  className={`flex-1 px-4 py-2.5 text-xs font-bold uppercase tracking-widest transition-colors ${pickerTab === 'transfers' ? 'bg-[#141414] text-[#E4E3E0]' : 'bg-[#F5F5F5] text-[#141414] hover:bg-[#E4E3E0]'}`}
-                >Transfers ({filteredTransfers.length})</button>
-              </div>
-              <div className="p-4 border-b border-[#141414]/10 shrink-0">
-                <div className="flex items-center gap-2 bg-[#F5F5F5] border border-[#141414] px-3 py-2">
-                  <Search size={14} className="opacity-40" />
-                  <input
-                    type="text"
-                    value={shipmentSearch}
-                    onChange={(e) => setShipmentSearch(e.target.value)}
-                    className="flex-1 bg-transparent text-sm focus:outline-none"
-                    placeholder={pickerTab === 'shipments' ? 'Search by BOL, PO, customer, product, carrier, date, status...' : 'Search by transfer #, from, to, product, carrier, date...'}
-                    autoFocus
-                  />
-                  {shipmentSearch && (
-                    <button onClick={() => setShipmentSearch('')} className="opacity-40 hover:opacity-100"><X size={14} /></button>
-                  )}
-                </div>
-              </div>
-              <div className="flex-1 overflow-y-auto">
-                {pickerTab === 'shipments' ? (
-                <table className="w-full text-left border-collapse">
-                  <thead className="sticky top-0">
-                    <tr className="bg-[#F5F5F5] text-[#141414] text-[10px] uppercase tracking-widest border-b border-[#141414]">
-                      <th className="p-3 border-r border-[#141414]/10">BOL #</th>
-                      <th className="p-3 border-r border-[#141414]/10">PO #</th>
-                      <th className="p-3 border-r border-[#141414]/10">Customer</th>
-                      <th className="p-3 border-r border-[#141414]/10">Product</th>
-                      <th className="p-3 border-r border-[#141414]/10">Date</th>
-                      <th className="p-3 border-r border-[#141414]/10">Carrier</th>
-                      <th className="p-3 border-r border-[#141414]/10">Status</th>
-                      <th className="p-3">Select</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#141414]/10">
-                    {filteredShipments.length === 0 ? (
-                      <tr><td colSpan={8} className="p-8 text-center text-xs opacity-50">No shipments match your search.</td></tr>
-                    ) : filteredShipments.map(s => (
-                      <tr key={s.id} className="hover:bg-blue-50 transition-colors cursor-pointer" onClick={() => handleSelectShipment(s)}>
-                        <td className="p-3 text-xs font-mono font-bold border-r border-[#141414]/10">{s.bol || '—'}</td>
-                        <td className="p-3 text-xs font-mono border-r border-[#141414]/10">{s.po || '—'}</td>
-                        <td className="p-3 text-xs border-r border-[#141414]/10">{s.customer || '—'}</td>
-                        <td className="p-3 text-xs border-r border-[#141414]/10">{shortProd(s.product)}</td>
-                        <td className="p-3 text-xs border-r border-[#141414]/10">{s.date || '—'}</td>
-                        <td className="p-3 text-xs border-r border-[#141414]/10">{s.carrier || '—'}</td>
-                        <td className="p-3 text-xs border-r border-[#141414]/10">
-                          <span className={`px-1.5 py-0.5 text-[9px] font-bold uppercase ${
-                            (s.status || '').toLowerCase() === 'completed' ? 'bg-green-100 text-green-700' :
-                            (s.status || '').toLowerCase() === 'in progress' ? 'bg-yellow-100 text-yellow-700' :
-                            (s.status || '').toLowerCase() === 'confirmed' ? 'bg-emerald-100 text-emerald-700' :
-                            'bg-slate-100 text-slate-700'
-                          }`}>{s.status || '—'}</span>
-                        </td>
-                        <td className="p-3 text-xs">
-                          <button
-                            onClick={(e) => { e.stopPropagation(); handleSelectShipment(s); }}
-                            className="px-3 py-1.5 bg-blue-600 text-white text-[10px] font-bold uppercase hover:bg-blue-700 transition-colors"
-                          >Select</button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                ) : (
-                <table className="w-full text-left border-collapse">
-                  <thead className="sticky top-0">
-                    <tr className="bg-[#F5F5F5] text-[#141414] text-[10px] uppercase tracking-widest border-b border-[#141414]">
-                      <th className="p-3 border-r border-[#141414]/10">Transfer #</th>
-                      <th className="p-3 border-r border-[#141414]/10">From</th>
-                      <th className="p-3 border-r border-[#141414]/10">To</th>
-                      <th className="p-3 border-r border-[#141414]/10">Product</th>
-                      <th className="p-3 border-r border-[#141414]/10">Amount (MT)</th>
-                      <th className="p-3 border-r border-[#141414]/10">Date</th>
-                      <th className="p-3 border-r border-[#141414]/10">Status</th>
-                      <th className="p-3">Select</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#141414]/10">
-                    {filteredTransfers.length === 0 ? (
-                      <tr><td colSpan={8} className="p-8 text-center text-xs opacity-50">No transfers match your search.</td></tr>
-                    ) : filteredTransfers.map(t => (
-                      <tr key={t.id} className="hover:bg-blue-50 transition-colors cursor-pointer" onClick={() => handleSelectTransfer(t)}>
-                        <td className="p-3 text-xs font-mono font-bold border-r border-[#141414]/10">{t.transferNumber || '—'}</td>
-                        <td className="p-3 text-xs border-r border-[#141414]/10">{t.from || '—'}</td>
-                        <td className="p-3 text-xs border-r border-[#141414]/10">{t.to || '—'}</td>
-                        <td className="p-3 text-xs border-r border-[#141414]/10">{shortProd(t.product)}</td>
-                        <td className="p-3 text-xs font-bold border-r border-[#141414]/10">{t.amount || '—'}</td>
-                        <td className="p-3 text-xs border-r border-[#141414]/10">{t.shipmentDate || '—'}</td>
-                        <td className="p-3 text-xs border-r border-[#141414]/10">
-                          <span className={`px-1.5 py-0.5 text-[9px] font-bold uppercase ${
-                            (t.status || '').toLowerCase() === 'completed' ? 'bg-green-100 text-green-700' :
-                            (t.status || '').toLowerCase() === 'in transit' ? 'bg-yellow-100 text-yellow-700' :
-                            'bg-slate-100 text-slate-700'
-                          }`}>{t.status || '—'}</span>
-                        </td>
-                        <td className="p-3 text-xs">
-                          <button
-                            onClick={(e) => { e.stopPropagation(); handleSelectTransfer(t); }}
-                            className="px-3 py-1.5 bg-blue-600 text-white text-[10px] font-bold uppercase hover:bg-blue-700 transition-colors"
-                          >Select</button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-                )}
-              </div>
-            </motion.div>
-          </div>
+          <ShipmentTransferPicker
+            shipments={pickerShipments}
+            transfers={transfers}
+            shortProd={pickerShortProd}
+            onSelectShipment={pickerSelectShipment}
+            onSelectTransfer={pickerSelectTransfer}
+            onClose={pickerClose}
+          />
         )}
       </AnimatePresence>
 
