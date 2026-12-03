@@ -3780,6 +3780,11 @@ export default function App() {
   const [orderDeleteConfirmId, setOrderDeleteConfirmId] = useState<string | null>(null);
   const [shipmentDeleteConfirmId, setShipmentDeleteConfirmId] = useState<string | null>(null);
   const [contractInactivateConfirmId, setContractInactivateConfirmId] = useState<string | null>(null);
+  // Contracts table: rows ticked in the right-hand checkbox column, for the
+  // bulk Inactivate / Merge actions.
+  const [selectedContractIds, setSelectedContractIds] = useState<Set<string>>(() => new Set());
+  const [bulkInactivateOpen, setBulkInactivateOpen] = useState(false);
+  const [contractToolIds, setContractToolIds] = useState<string[]>([]);
   const [contractColsMenuOpen, setContractColsMenuOpen] = useState(false);
   const [invoiceColsMenuOpen, setInvoiceColsMenuOpen] = useState(false);
   const [invoiceColDrag, setInvoiceColDrag] = useState<{ from: string; over: string | null } | null>(null);
@@ -13443,6 +13448,38 @@ export default function App() {
     setSuccessBox(`Contract ${contract.contractNumber} ${contract.active === false ? 'reactivated' : 'inactivated'}. The change is recorded in the contract notes.`);
   };
 
+  /** Inactivate every ticked contract. Same rule as the single Inactivate: a
+   *  contract with uninvoiced orders is skipped (and named); one that is
+   *  already inactive is left as it is. */
+  const inactivateSelectedContracts = () => {
+    if (!user || !lastSynced) {
+      setErrorBox("The app hasn't finished syncing with the server yet, so the contracts could NOT be inactivated. Wait for a recent sync, then try again.");
+      return;
+    }
+    const who = user?.displayName || user?.email || undefined;
+    const done: Contract[] = [];
+    const blocked: string[] = [];
+    for (const id of selectedContractIds) {
+      const c = contracts.find(x => x.id === id);
+      if (!c || c.active === false) continue;
+      const open = uninvoicedOrdersForContract(c.contractNumber);
+      if (open.length) { blocked.push(`${c.contractNumber} (${open.length} uninvoiced order${open.length === 1 ? '' : 's'})`); continue; }
+      done.push(withChangeNote(c, { ...c, active: false }, 'INACTIVATED', who));
+    }
+    if (done.length) {
+      const byId = new Map(done.map(c => [c.id, c] as const));
+      setContracts(prev => prev.map(c => byId.get(c.id) || c));
+      saveNow(COLLECTIONS.contracts, done);
+    }
+    setBulkInactivateOpen(false);
+    setSelectedContractIds(new Set());
+    const msg = [
+      done.length ? `Inactivated ${done.length} contract${done.length === 1 ? '' : 's'}: ${done.map(c => c.contractNumber).join(', ')}. The change is recorded in each contract's notes.` : 'No contracts were inactivated.',
+      blocked.length ? `Skipped because all orders must be invoiced first: ${blocked.join('; ')}.` : '',
+    ].filter(Boolean).join('\n\n');
+    if (done.length) setSuccessBox(msg); else setErrorBox(msg);
+  };
+
   const deleteShipment = (id: string) => {
     recordUserDeletes(COLLECTIONS.shipments, [id]);
     // Find the shipment to get its BOL, then update linked order status
@@ -18569,8 +18606,8 @@ export default function App() {
       ];
       const contractHiddenCols = new Set(columnVisibilityStore.get(CONTRACT_COLS_KEY) || []);
       const showContractCol = (key: string) => !contractHiddenCols.has(key);
-      // Contract No. + Actions are always shown.
-      const contractVisibleColCount = 2 + CONTRACT_COLUMNS.filter(([k]) => showContractCol(k)).length;
+      // Contract No., Actions and the select checkbox are always shown.
+      const contractVisibleColCount = 3 + CONTRACT_COLUMNS.filter(([k]) => showContractCol(k)).length;
       const activeOnlyContracts = showInactiveContracts ? contracts : contracts.filter(c => c.active !== false);
       const searchedContracts = getSortedAndFilteredData<Contract>(activeOnlyContracts, ['contractNumber', 'customerName', 'customerNumber', 'skuName', 'origin', 'destination']);
       // Sort on the value each column DISPLAYS. The generic sorter compared raw
@@ -18670,7 +18707,7 @@ export default function App() {
             exportSheets={contractExportSheets}
             exportFileName="Contracts"
           >
-            <BannerButton icon={<GitMerge size={12} />} onClick={() => setContractTool('merge')} title="Merge two contracts into one new contract">Merge</BannerButton>
+            <BannerButton icon={<GitMerge size={12} />} onClick={() => { setContractToolIds([]); setContractTool('merge'); }} title="Merge two contracts into one new contract">Merge</BannerButton>
             <BannerButton icon={<ArrowRightLeft size={12} />} onClick={() => setContractTool('transfer')} title="Move volume from one contract to another">Transfer</BannerButton>
             <BannerButton icon={<PlusCircle size={12} />} onClick={() => setContractTool('adjust')} title="Increase or decrease a contract's volume">Increase / Decrease</BannerButton>
             <BannerButton icon={<CalendarClock size={12} />} onClick={() => setContractTool('roll')} title="Extend a contract's end date and reprice the rolled volume on the #11 market">Roll</BannerButton>
@@ -18962,6 +18999,46 @@ export default function App() {
 
 
           <div className="px-6 py-4">
+          {(() => {
+            // Bulk actions for the rows ticked in the right-hand column.
+            const picked = contracts.filter(c => selectedContractIds.has(c.id));
+            if (!picked.length) return null;
+            const activePicked = picked.filter(c => c.active !== false);
+            const canMerge = picked.length === 2 && activePicked.length === 2;
+            const mergeTitle = canMerge
+              ? `Merge ${picked[0].contractNumber} and ${picked[1].contractNumber}`
+              : picked.length !== 2 ? 'Tick exactly two contracts to merge them (a merge combines two contracts).' : 'Both contracts must be active to merge.';
+            return (
+              <div className="mb-3 flex items-center gap-3 flex-wrap bg-[#141414] text-[#E4E3E0] px-4 py-2 text-xs">
+                <span className="font-bold">{picked.length} contract{picked.length === 1 ? '' : 's'} selected</span>
+                <span className="opacity-60 truncate max-w-[40%]">{picked.map(c => c.contractNumber).join(', ')}</span>
+                <div className="ml-auto flex items-center gap-2">
+                  <button
+                    onClick={() => setBulkInactivateOpen(true)}
+                    disabled={!activePicked.length}
+                    title={activePicked.length ? 'Inactivate the selected contracts' : 'The selected contracts are already inactive'}
+                    className="px-3 py-1.5 bg-amber-600 text-white text-[10px] font-bold uppercase flex items-center gap-1.5 hover:bg-amber-700 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <Power size={12} /> Inactivate Selected
+                  </button>
+                  <button
+                    onClick={() => { setContractToolIds(picked.map(c => c.id)); setContractTool('merge'); }}
+                    disabled={!canMerge}
+                    title={mergeTitle}
+                    className="px-3 py-1.5 bg-white text-[#141414] text-[10px] font-bold uppercase flex items-center gap-1.5 hover:bg-[#E4E3E0] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <GitMerge size={12} /> Merge Selected
+                  </button>
+                  <button
+                    onClick={() => setSelectedContractIds(new Set())}
+                    className="px-3 py-1.5 border border-white/40 text-[10px] font-bold uppercase hover:bg-white/10 transition-colors"
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
           <div className="bg-white border border-[#141414] shadow-[4px_4px_0px_0px_rgba(20,20,20,1)] overflow-auto max-h-[calc(100vh-13rem)]">
             <table className="std-table w-full text-left border-collapse">
               <thead className="sticky top-0 z-20">
@@ -18984,6 +19061,26 @@ export default function App() {
                   {showContractCol('paymentTerms') && <SortableHeader label="Payment Terms" sortKey="paymentTerms" currentSort={sortConfig} onSort={handleSort} />}
                   {showContractCol('status') && <SortableHeader label="Status" sortKey="active" currentSort={sortConfig} onSort={handleSort} />}
                   <th className="p-3">Actions</th>
+                  <th className="p-3 w-10 text-center">
+                    {(() => {
+                      // Select all: every contract currently listed (all pages shown so far).
+                      const allPicked = visibleContracts.length > 0 && visibleContracts.every(c => selectedContractIds.has(c.id));
+                      return (
+                        <input
+                          type="checkbox"
+                          checked={allPicked}
+                          onChange={() => setSelectedContractIds(prev => {
+                            const next = new Set(prev);
+                            if (allPicked) visibleContracts.forEach(c => next.delete(c.id));
+                            else visibleContracts.forEach(c => next.add(c.id));
+                            return next;
+                          })}
+                          title={allPicked ? 'Clear the selection' : 'Select every listed contract'}
+                          className="w-4 h-4 accent-[#E4E3E0] cursor-pointer align-middle"
+                        />
+                      );
+                    })()}
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#141414]">
@@ -19065,6 +19162,19 @@ export default function App() {
                         <button onClick={(e) => { e.stopPropagation(); setContractInactivateConfirmId(c.id); }} className={`p-1 transition-colors ${c.active !== false ? 'hover:bg-amber-500 hover:text-white' : 'hover:bg-green-500 hover:text-white'}`} title={c.active !== false ? 'Inactivate Contract' : 'Reactivate Contract'}>
                           <Power size={14} />
                         </button>
+                      </td>
+                      <td className="p-3 w-10 text-center border-l border-[#141414]/10" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          checked={selectedContractIds.has(c.id)}
+                          onChange={() => setSelectedContractIds(prev => {
+                            const next = new Set(prev);
+                            if (next.has(c.id)) next.delete(c.id); else next.add(c.id);
+                            return next;
+                          })}
+                          title="Select this contract"
+                          className="w-4 h-4 accent-[#141414] cursor-pointer align-middle"
+                        />
                       </td>
                     </tr>
                     <AnimatePresence>
@@ -20871,8 +20981,9 @@ export default function App() {
           rawForPeriod={marketRawForPeriod}
           yieldMultiplier={config.yieldLossMultiplier || 1}
           defaultFx={config.fxRate || 1}
+          initialIds={contractToolIds}
           userName={user?.displayName || user?.email || ''}
-          onClose={() => setContractTool(null)}
+          onClose={() => { setContractTool(null); setContractToolIds([]); }}
           onApply={(upserts, summary) => {
             if (!user || !lastSynced) {
               setErrorBox("The app hasn't finished syncing with the server yet, so the contract change could NOT be saved. Wait for a recent sync, then try again.");
@@ -20882,6 +20993,8 @@ export default function App() {
             setContracts(prev => [...prev.map(c => byId.get(c.id) || c), ...upserts.filter(u => !prev.some(c => c.id === u.id))]);
             saveNow(COLLECTIONS.contracts, upserts);
             setContractTool(null);
+            setContractToolIds([]);
+            setSelectedContractIds(new Set());
             setSuccessBox(`${summary}\n\nThe change is recorded in each contract's notes.`);
           }}
         />
@@ -31706,6 +31819,65 @@ export default function App() {
                       className="flex-1 py-3 border border-[#141414] text-xs font-bold uppercase hover:bg-[#F5F5F5] transition-colors"
                     >
                       {isCurrentlyActive && hasUninvoicedOrders ? 'Close' : 'Cancel'}
+                    </button>
+                  </div>
+                </div>
+              </motion.div>
+            </div>
+          );
+        })()}
+
+        {/* Contracts: Inactivate Selected — confirmation */}
+        {bulkInactivateOpen && (() => {
+          const rows = contracts.filter(c => selectedContractIds.has(c.id)).map(c => {
+            const open = c.active === false ? 0 : uninvoicedOrdersForContract(c.contractNumber).length;
+            const state: 'inactive' | 'blocked' | 'ok' = c.active === false ? 'inactive' : open ? 'blocked' : 'ok';
+            return { c, open, state };
+          });
+          const okCount = rows.filter(r => r.state === 'ok').length;
+          return (
+            <div className="fixed inset-0 z-[600] flex items-center-safe justify-center p-6 bg-[#141414]/90 backdrop-blur-md overflow-y-auto">
+              <motion.div
+                initial={{ scale: 0.9, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                exit={{ scale: 0.9, opacity: 0 }}
+                className="bg-white border border-[#141414] shadow-[4px_4px_0px_0px_rgba(20,20,20,1)] max-w-lg w-full overflow-hidden"
+              >
+                <div className="bg-[#141414] text-[#E4E3E0] p-4 flex items-center gap-3">
+                  <AlertCircle size={20} className="text-amber-400" />
+                  <h3 className="text-xs font-bold uppercase tracking-widest">Inactivate {rows.length} Contract{rows.length === 1 ? '' : 's'}</h3>
+                </div>
+                <div className="p-6 space-y-4">
+                  <p className="text-xs">
+                    {okCount
+                      ? <>The contracts marked <b>Will inactivate</b> are set inactive, and no new orders can be placed against them. The change is recorded in each contract's notes.</>
+                      : <>None of the selected contracts can be inactivated.</>}
+                  </p>
+                  <div className="border border-[#141414]/20 max-h-[40vh] overflow-y-auto">
+                    <table className="w-full text-xs">
+                      <tbody className="divide-y divide-[#141414]/10">
+                        {rows.map(({ c, open, state }) => (
+                          <tr key={c.id}>
+                            <td className="p-2 font-bold whitespace-nowrap">{c.contractNumber}</td>
+                            <td className="p-2">{c.customerName}</td>
+                            <td className="p-2 text-right whitespace-nowrap">
+                              {state === 'ok' && <span className="px-2 py-0.5 text-[10px] font-bold uppercase bg-amber-100 text-amber-800">Will inactivate</span>}
+                              {state === 'inactive' && <span className="px-2 py-0.5 text-[10px] font-bold uppercase bg-[#F5F5F5] opacity-60">Already inactive</span>}
+                              {state === 'blocked' && <span className="px-2 py-0.5 text-[10px] font-bold uppercase bg-red-100 text-red-800" title="All orders must be invoiced before a contract is inactivated">Skipped · {open} uninvoiced order{open === 1 ? '' : 's'}</span>}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="flex gap-4">
+                    {okCount > 0 && (
+                      <button onClick={inactivateSelectedContracts} className="flex-1 py-3 text-white text-xs font-bold uppercase transition-colors bg-amber-600 hover:bg-amber-700">
+                        Yes, Inactivate {okCount}
+                      </button>
+                    )}
+                    <button onClick={() => setBulkInactivateOpen(false)} className="flex-1 py-3 border border-[#141414] text-xs font-bold uppercase hover:bg-[#F5F5F5] transition-colors">
+                      Cancel
                     </button>
                   </div>
                 </div>

@@ -37,6 +37,8 @@ interface Props {
   yieldMultiplier: number;
   /** FX used when a contract has none stored. */
   defaultFx: number;
+  /** Contracts ticked in the Contracts table: prefill Contract A (and B). */
+  initialIds?: string[];
 }
 const MT_TO_CWT = 22.0462;
 
@@ -72,7 +74,7 @@ const TITLES: Record<ContractToolMode, { title: string; icon: React.ReactNode; a
   roll: { title: 'Roll Contract', icon: <CalendarClock size={16} />, apply: 'Roll Contract' },
 };
 
-export default function ContractToolsModal({ mode, contracts, customers, stats, userName, onApply, onClose, monthOptions, rawForPeriod, yieldMultiplier, defaultFx }: Props) {
+export default function ContractToolsModal({ mode, contracts, customers, stats, userName, onApply, onClose, monthOptions, rawForPeriod, yieldMultiplier, defaultFx, initialIds = [] }: Props) {
   /** Month dropdown — same options as the Customer Quote page; a contract's
    *  current month is added when it falls outside the market list. */
   const monthSelect = (value: string, onChange: (v: string) => void, extra: Array<string | undefined> = [], range?: { min: number; max: number } | null) => {
@@ -124,10 +126,17 @@ export default function ContractToolsModal({ mode, contracts, customers, stats, 
     .filter(c => { const cu = custOf(c); return (cu?.id || `name:${c.customerName}`) === custKey; })
     .sort((a, b) => a.contractNumber.localeCompare(b.contractNumber));
 
-  const [custA, setCustA] = useState('');
-  const [idA, setIdA] = useState('');
-  const [custB, setCustB] = useState('');
-  const [idB, setIdB] = useState('');
+  // Prefilled from the rows ticked in the Contracts table (customer key + id).
+  const initialPick = (i: number): { cust: string; id: string } => {
+    const c = contracts.find(x => x.id === initialIds[i]);
+    if (!c) return { cust: '', id: '' };
+    const cu = custOf(c);
+    return { cust: cu?.id || `name:${c.customerName}`, id: c.id };
+  };
+  const [custA, setCustA] = useState(() => initialPick(0).cust);
+  const [idA, setIdA] = useState(() => initialPick(0).id);
+  const [custB, setCustB] = useState(() => initialPick(1).cust);
+  const [idB, setIdB] = useState(() => initialPick(1).id);
   const A = contracts.find(c => c.id === idA);
   const B = contracts.find(c => c.id === idB);
   const sA = statOf(A), sB = statOf(B);
