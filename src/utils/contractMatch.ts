@@ -6,7 +6,7 @@
 // customer report read the persisted Contract.volumeTaken field, which drifts
 // whenever invoices are added or removed without touching the contract row.
 
-import type { Invoice, Order } from '../types';
+import type { Invoice, Order, OrderLineItem } from '../types';
 
 /** Strip the trailing numeric suffix from a split number to get its parent
  *  contract number. "S03399.B29" → "S03399.B", "S04280.G01" → "S04280.G".
@@ -47,17 +47,49 @@ const splitParents = (s: string | undefined) => listParts(s).map(contractNumberF
 export const isMergedInvoice = (inv: Pick<Invoice, 'mergedInvoiceNumbers'>): boolean =>
   !!(inv.mergedInvoiceNumbers && inv.mergedInvoiceNumbers.length);
 
+/** The contract(s) a line is billed on: its own contract number(s), else its
+ *  split's parent. (A split parent "S04766.E" next to a contract "S04766.E00"
+ *  is the same contract spelled two ways, so it never counts as a second one.) */
+const lineContracts = (li: { contractNumber?: string; splitNo?: string }): string[] => {
+  const own = listParts(li.contractNumber);
+  return own.length ? own : splitParents(li.splitNo);
+};
+
+/** Does this invoice bill its lines on DIFFERENT contracts? (One load that
+ *  needed several contracts: a line per contract, each with its own MT.) */
+export function isMultiContractInvoice(inv: Pick<Invoice, 'lineItems' | 'mergedInvoiceNumbers'>): boolean {
+  const lines = inv.lineItems || [];
+  if (!lines.length) return false;
+  if (isMergedInvoice(inv)) return true;
+  return new Set(lines.flatMap(lineContracts)).size >= 2;
+}
+
+/** Lines on several contracts: the contract(s) each line's weight and amount
+ *  go to. A line's own contract(s), plus its split's parent spelling (so a
+ *  contract stored either way matches); a line with no contract goes to the one
+ *  header contract no line names (none when that's ambiguous). */
+function multiContractLineTargets(inv: Invoice): Array<{ li: OrderLineItem; cns: string[] }> {
+  const lines = inv.lineItems || [];
+  const named = new Set<string>(lines.flatMap(lineContracts));
+  const rest = [...new Set([...listParts(inv.contractNumber), ...splitParents(inv.splitNo)])].filter(cn => !named.has(cn));
+  return lines.map(li => {
+    const own = lineContracts(li);
+    if (!own.length) return { li, cns: rest.length === 1 ? rest : [] };
+    return { li, cns: [...new Set<string>([...own, ...splitParents(li.splitNo)])] };
+  });
+}
+
 /** The MT an invoice takes from each contract it names.
- *  - A merged invoice: each contract gets only the weight of ITS lines (the
- *    header names every contract, but the load's total belongs to none alone).
+ *  - Lines on DIFFERENT contracts (a merged invoice, or one invoice billed on
+ *    several contracts): each contract gets only the weight of ITS lines — the
+ *    header names every contract, but the load's total belongs to none alone.
  *  - Any other invoice: every contract it names (header contract list, split
  *    parent(s), line contracts) gets the invoice's whole qty — as before. */
 export function invoiceContractQtys(inv: Invoice): Map<string, number> {
   const out = new Map<string, number>();
-  if (isMergedInvoice(inv) && (inv.lineItems || []).length) {
-    for (const li of inv.lineItems || []) {
-      const cns = new Set<string>([...listParts(li.contractNumber), ...splitParents(li.splitNo)]);
-      for (const cn of cns) out.set(cn, (out.get(cn) || 0) + (li.totalWeight || 0));
+  if (isMultiContractInvoice(inv)) {
+    for (const { li, cns } of multiContractLineTargets(inv)) {
+      for (const cn of cns) out.set(cn, (out.get(cn) || 0) + (Number(li.totalWeight) || 0));
     }
     return out;
   }
@@ -70,6 +102,24 @@ export function invoiceContractQtys(inv: Invoice): Map<string, number> {
 /** MT this invoice takes from one contract (0 when it doesn't name it). */
 export function invoiceQtyForContract(inv: Invoice, contractNumber: string): number {
   return invoiceContractQtys(inv).get(contractNumber) || 0;
+}
+
+/** The invoice amount that belongs to one contract: `wholeAmount` (the caller's
+ *  effective amount) for a single-contract invoice; for lines on several
+ *  contracts, only the amounts of the lines billed on it. 0 when the invoice
+ *  doesn't name the contract. */
+export function invoiceAmountForContract(inv: Invoice, contractNumber: string, wholeAmount: number): number {
+  if (!contractNumber) return 0;
+  if (!isMultiContractInvoice(inv)) return invoiceContractQtys(inv).has(contractNumber) ? wholeAmount : 0;
+  return invoiceLinesForContract(inv, contractNumber).reduce((s, li) => s + (Number(li.lineAmount) || 0), 0);
+}
+
+/** The lines billed on one contract: for lines on several contracts, only that
+ *  contract's; otherwise every line (when the invoice names the contract). */
+export function invoiceLinesForContract(inv: Invoice, contractNumber: string): OrderLineItem[] {
+  if (!contractNumber) return [];
+  if (!isMultiContractInvoice(inv)) return invoiceContractQtys(inv).has(contractNumber) ? (inv.lineItems || []) : [];
+  return multiContractLineTargets(inv).filter(t => t.cns.includes(contractNumber)).map(t => t.li);
 }
 
 /** Volume Taken (MT) for a contract — computed from INVOICES, never from the
@@ -92,7 +142,8 @@ export function computeVolumeOnOrder(
   invoices: Invoice[],
 ): number {
   if (!contractNumber) return 0;
-  const invoicedBols = new Set(invoices.filter(inv => inv.bolNumber).map(inv => inv.bolNumber));
+  // Own BOL and the sheet's (a renamed "<BOL>-N" invoice still bills that order).
+  const invoicedBols = new Set(invoices.filter(inv => inv.bolNumber).flatMap(inv => [inv.bolNumber, inv.sourceBolNumber || ''].map(b => b.trim().toUpperCase()).filter(Boolean)));
   const ordersOnContract = orders.filter(o => {
     if (o.status === 'Cancelled') return false;
     if (matchesContractByNumberOrSplit(o.contractNumber, o.splitNumber, contractNumber)) return true;
@@ -107,7 +158,7 @@ export function computeVolumeOnOrder(
     return (o.lineItems || []).reduce((s, li) => s + (li.totalWeight || 0), 0);
   };
   return ordersOnContract
-    .filter(o => !(o.bolNumber && invoicedBols.has(o.bolNumber)))
+    .filter(o => !(o.bolNumber && invoicedBols.has(o.bolNumber.trim().toUpperCase())))
     .reduce((sum, o) => sum + sumOrderWeight(o), 0);
 }
 

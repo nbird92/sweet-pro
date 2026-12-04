@@ -103,11 +103,14 @@ import {
   invoiceMatchesContract,
   invoiceContractQtys,
   invoiceQtyForContract,
+  invoiceAmountForContract,
+  invoiceLinesForContract,
+  isMultiContractInvoice,
   isTempContractNumber,
   nextTempContractNumber,
 } from './utils/contractMatch';
 import { poKey, samePoNumber } from './utils/poNumber';
-import { bolKeyOf, buildMergedInvoice, invoiceSheetBol, invoicesShareLoad, nextUniqueBol, planDuplicateBolFix, type DuplicateBolGroup } from './utils/invoiceBol';
+import { bolKeyOf, buildMergedInvoice, invoiceBolKeys, invoiceSheetBol, invoicesShareLoad, nextUniqueBol, planDuplicateBolFix, type DuplicateBolGroup } from './utils/invoiceBol';
 import { sameLotCode, cleanLotCode, cleanLotCodeList, dedupeLotCodes, lotKey } from './utils/lotCode';
 const SalesForecastPage = lazy(() => import('./components/SalesForecastPage'));
 const HamiltonScheduleSyncModal = lazy(() => import('./components/HamiltonScheduleSyncModal'));
@@ -11403,6 +11406,36 @@ export default function App() {
         return fixed;
       });
     }
+    // One load billed on several contracts (several sheet rows, one invoice #):
+    // a line per row, QTY / amount their sums, the contract and split lists. Only
+    // while the live invoice still has the lines and QTY the importer read, so an
+    // edit made since the preview is never reverted; the amount moves only if it
+    // is unchanged too.
+    const lineRebuilds = new Map((preview.lineRebuilds || []).map(q => [q.id, q] as const));
+    let rebuiltCount = 0;
+    if (lineRebuilds.size) {
+      afterUpdates = afterUpdates.map(inv => {
+        const q = lineRebuilds.get(inv.id);
+        if (!q) return inv;
+        if (JSON.stringify(inv.lineItems || []) !== q.beforeLines) return inv;
+        if (Math.abs((Number(inv.qty) || 0) - q.fromQty) > 0.0005) return inv;
+        const { pricePerMt: _oldPrice, ...rest } = inv;
+        const fixed: Invoice = {
+          ...rest,
+          qty: q.toQty,
+          lineItems: q.lineItems,
+          ...(q.contractNumber ? { contractNumber: q.contractNumber } : {}),
+          ...(q.splitNo ? { splitNo: q.splitNo } : {}),
+          // One price on every line → it; prices differ → none (the table shows amount ÷ QTY).
+          ...(q.pricePerMt != null ? { pricePerMt: q.pricePerMt } : {}),
+        };
+        if (Math.abs((Number(inv.amount) || 0) - q.fromAmount) <= 0.01) fixed.amount = q.toAmount;
+        rebuiltCount++;
+        const at = changedDocs.findIndex(d => d.id === inv.id);
+        if (at >= 0) changedDocs[at] = fixed; else changedDocs.push(fixed);
+        return fixed;
+      });
+    }
     // PO corrections the user ticked in the preview: the sheet's PO replaces the
     // invoice's — only while the live invoice still holds the PO the importer
     // read, so an edit made since the preview is never reverted. Unticked (and
@@ -11518,7 +11551,7 @@ export default function App() {
     // if appended/backfilled stay >0 across repeat runs, the persist isn't
     // landing (watch the sync badge); if dropped-as-duplicate is high, the
     // preview's dedup snapshot is stale vs the live list.
-    console.log(`%c[invoiceSync] applied: ${backfilledCount} backfilled, ${qtyOverwrittenCount} QTY (MT) overwritten, ${poFixedCount} PO corrected, ${deletedCount} deleted (not in the sheet), ${freshNew.length} appended, ${adoptNumber.size} SI numbers adopted, ${preview.newInvoices.length - freshNew.length - adoptNumber.size} dropped as duplicates`, 'color:#0a7');
+    console.log(`%c[invoiceSync] applied: ${backfilledCount} backfilled, ${qtyOverwrittenCount} QTY (MT) overwritten, ${rebuiltCount} multi-contract lines rebuilt, ${poFixedCount} PO corrected, ${deletedCount} deleted (not in the sheet), ${freshNew.length} appended, ${adoptNumber.size} SI numbers adopted, ${preview.newInvoices.length - freshNew.length - adoptNumber.size} dropped as duplicates`, 'color:#0a7');
     setInvoices(merged);
     // DURABLE IMMEDIATELY — an applied import is finished work; write every new
     // and changed invoice to Firestore right now instead of trusting the
@@ -11838,7 +11871,7 @@ export default function App() {
           existingInvoices: curInvoices, existingOrders: curOrders, customers, skus, qaProducts, carriers,
         });
         curInvoices = applyInvoiceSyncResult(r, curInvoices);
-        notes.push(`Invoices — ${r.newInvoices.length} new${(r.bolRenames || []).length ? ` (${(r.bolRenames || []).length} given a unique BOL — the sheet's was already on another invoice)` : ''}, ${r.updatedInvoices.length} updated${(r.productCorrections || []).length ? `, ${(r.productCorrections || []).length} product corrections` : ''}${(r.poMismatches || []).length ? `, ${(r.poMismatches || []).length} with a PO that differs from the sheet (not changed — review in Sync Invoices)` : ''}${(r.notInSheet || []).length ? `, ${(r.notInSheet || []).length} not in the sheet though it bills their BOL (not deleted — review in Sync Invoices)` : ''}, ${r.skipped.length} skipped${r.errors.length ? `, ${r.errors.length} errors` : ''}${invoicesDefault ? ' (built-in default mapping — no saved preset)' : ''}`);
+        notes.push(`Invoices — ${r.newInvoices.length} new${(r.bolRenames || []).length ? ` (${(r.bolRenames || []).length} given a unique BOL — the sheet's was already on another invoice)` : ''}, ${r.updatedInvoices.length} updated${(r.lineRebuilds || []).length ? `, ${(r.lineRebuilds || []).length} one load on several contracts (a line per contract)` : ''}${(r.productCorrections || []).length ? `, ${(r.productCorrections || []).length} product corrections` : ''}${(r.poMismatches || []).length ? `, ${(r.poMismatches || []).length} with a PO that differs from the sheet (not changed — review in Sync Invoices)` : ''}${(r.notInSheet || []).length ? `, ${(r.notInSheet || []).length} not in the sheet though it bills their BOL (not deleted — review in Sync Invoices)` : ''}, ${r.skipped.length} skipped${r.errors.length ? `, ${r.errors.length} errors` : ''}${invoicesDefault ? ' (built-in default mapping — no saved preset)' : ''}`);
       } catch (e: any) {
         notes.push(`Invoices — failed: ${e?.message || String(e)}`);
       }
@@ -14115,10 +14148,12 @@ export default function App() {
     }
 
     // Contract-independent, so built once.
+    // Both an invoice's own BOL and the sheet's (a renamed "<BOL>-N" invoice
+    // still bills the order on the sheet's BOL).
     const invoicedBols = new Set(
       invoices
         .filter(inv => inv.status !== 'Cancelled' && inv.status !== 'Credit' && inv.bolNumber)
-        .map(inv => (inv.bolNumber || '').trim().toUpperCase()),
+        .flatMap(inv => invoiceBolKeys(inv)),
     );
 
     for (const o of orders) {
@@ -16111,6 +16146,11 @@ export default function App() {
                   const productTitle = invoiceLineItems.length
                     ? invoiceLineItems.map(li => li.productName).join(', ')
                     : i.product;
+                  // One load billed on several contracts: a line per contract, each
+                  // with its own MT and price — shown line by line, and the header
+                  // Price/MT (which would stamp one price on every line) is read-only.
+                  const multiContract = isMultiContractInvoice(i);
+                  const mixedLinePrices = multiContract && new Set(invoiceLineItems.map(li => Number(li.mtAmount) || 0)).size > 1;
                   // Price/MT + Qty (MT) come from the SAME resolver the details view
                   // uses, so a blank top-level pricePerMt still shows the value its
                   // line items imply (Σ line amount ÷ Σ total weight).
@@ -16180,7 +16220,17 @@ export default function App() {
                       <td className="p-4 text-xs border-r border-[#141414]/10 font-bold">{i.customer || invRes.customer || '—'}</td>
                           ),
                           product: (
-                      <td className={`p-4 text-xs border-r border-[#141414]/10 ${!productOk ? 'bg-red-50 text-red-700 font-bold' : ''}`} title={!productOk ? `No matching product in catalog: ${productTitle}` : ''}>{productDisplay}{!productOk && <span className="ml-1" title="No matching SKU">⚠️</span>}</td>
+                      <td className={`p-4 text-xs border-r border-[#141414]/10 ${!productOk ? 'bg-red-50 text-red-700 font-bold' : ''}`} title={!productOk ? `No matching product in catalog: ${productTitle}` : (multiContract ? 'One load billed on several contracts — a line per contract' : '')}>
+                        {multiContract
+                          ? invoiceLineItems.map(li => (
+                            <div key={li.id} className="whitespace-nowrap leading-tight">
+                              {lineItemToShortform(li) || li.productName}
+                              <span className="ml-1.5 text-[9px] font-mono opacity-60">{li.splitNo || li.contractNumber || '—'} · {fmtN(li.totalWeight || 0, 2)} MT{li.mtAmount ? ` @ $${fmtN(li.mtAmount, 2)}` : ''}</span>
+                            </div>
+                          ))
+                          : productDisplay}
+                        {!productOk && <span className="ml-1" title="No matching SKU">⚠️</span>}
+                      </td>
                           ),
                           po: (() => {
                             const g = invoiceDuplicates.po.get(i.id);
@@ -16193,7 +16243,12 @@ export default function App() {
                           qty: (
                       <td className={`p-4 text-xs border-r border-[#141414]/10 font-bold ${(i.qty || 0) > 150 ? 'bg-red-50 text-red-700' : ''}`} title={(i.qty || 0) > 150 ? 'Over 150 MT — likely a x1000 / unit-vs-MT glitch. Edit the invoice to correct the quantity.' : ''}>{fmtN((i.qty || 0), 2)}{(i.qty || 0) > 150 && <span className="ml-1" title="Implausible quantity">⚠️</span>}</td>
                           ),
-                          pricePerMt: (
+                          pricePerMt: mixedLinePrices ? (
+                      <td className="p-4 text-xs font-bold border-r border-[#141414]/10 font-mono" title="Each contract line has its own price (shown under Product). Open the invoice to edit a line's price.">
+                        {rowPricePerMt ? fmtN(rowPricePerMt, 2) : '—'}
+                        <div className="text-[9px] font-normal opacity-60">avg · per line</div>
+                      </td>
+                          ) : (
                       <td className="p-4 text-xs font-bold border-r border-[#141414]/10 font-mono" onClick={(e) => e.stopPropagation()}>
                         <input
                           type="number"
@@ -19211,7 +19266,13 @@ export default function App() {
                 // contract by number / split / line item (invoiceMatchesContract),
                 // and the realized price/MT lives on inv.pricePerMt (or a line
                 // item's mtAmount). Never overwrite a contract price already set.
-                const invoicePrice = (inv: Invoice): number => {
+                // An invoice whose lines are on several contracts: the price is the
+                // one on THIS contract's line, never the invoice's (or another line's).
+                const invoicePrice = (inv: Invoice, cn: string): number => {
+                  if (isMultiContractInvoice(inv)) {
+                    const li = invoiceLinesForContract(inv, cn).find(l => (l.mtAmount || 0) > 0);
+                    return li?.mtAmount || 0;
+                  }
                   if (inv.pricePerMt && inv.pricePerMt > 0) return inv.pricePerMt;
                   const li = (inv.lineItems || []).find(l => (l.mtAmount || 0) > 0);
                   return li?.mtAmount || 0;
@@ -19225,9 +19286,9 @@ export default function App() {
                   // Most-recent NON-cancelled priced invoice on this contract wins
                   // (mirrors the invoice-on-contract convention used elsewhere).
                   const inv = invoices
-                    .filter(i => i.status !== 'Cancelled' && invoicePrice(i) > 0 && invoiceMatchesContract(i, cn))
+                    .filter(i => i.status !== 'Cancelled' && invoiceMatchesContract(i, cn) && invoicePrice(i, cn) > 0)
                     .sort((a, b) => (b.date || '').localeCompare(a.date || ''))[0];
-                  if (inv) priceUpdatedById.set(c.id, withChangeNote(c, { ...c, finalPrice: invoicePrice(inv) }, 'BACKFILLED from invoices', user?.displayName || user?.email || undefined, undefined, `Price taken from invoice ${inv.invoiceNumber || inv.bolNumber || ''}${inv.date ? ` dated ${inv.date}` : ''}`));
+                  if (inv) priceUpdatedById.set(c.id, withChangeNote(c, { ...c, finalPrice: invoicePrice(inv, cn) }, 'BACKFILLED from invoices', user?.displayName || user?.email || undefined, undefined, `Price taken from invoice ${inv.invoiceNumber || inv.bolNumber || ''}${inv.date ? ` dated ${inv.date}` : ''}`));
                 }
 
                 if (newContracts.length === 0 && priceUpdatedById.size === 0) {
@@ -25004,6 +25065,11 @@ export default function App() {
                         {(invoiceSyncPreview.bolRenames || []).length} of these get a unique BOL (<span className="font-mono">BOL-2</span>, <span className="font-mono">-3</span>, …) because the sheet's BOL is already on another invoice. The sheet's BOL is kept as "Sheet BOL".
                       </p>
                     )}
+                    {invoiceSyncPreview.newInvoices.some(isMultiContractInvoice) && (
+                      <p className="text-[11px] mb-2 opacity-70">
+                        {invoiceSyncPreview.newInvoices.filter(isMultiContractInvoice).length} of these are one load billed on several contracts (the sheet has a row per contract under one invoice #) — imported as one invoice with a line per contract.
+                      </p>
+                    )}
                     <div className="border border-[#141414]/10 overflow-hidden max-h-72 overflow-y-auto">
                       <table className="w-full text-xs">
                         <thead className="bg-[#F5F5F5] border-b border-[#141414]/10 sticky top-0">
@@ -25030,12 +25096,56 @@ export default function App() {
                                 )}
                               </td>
                               <td className="p-2">{inv.customer}</td>
-                              <td className="p-2">{inv.product}</td>
+                              <td className="p-2">
+                                {inv.product}
+                                {isMultiContractInvoice(inv) && (inv.lineItems || []).map(li => (
+                                  <div key={li.id} className="text-[9px] font-mono opacity-70 whitespace-nowrap">{li.splitNo || li.contractNumber || '—'} · {fmtN(li.totalWeight || 0, 2)} MT{li.mtAmount ? ` @ $${fmtN(li.mtAmount, 2)}` : ''}</div>
+                                ))}
+                              </td>
                               <td className="p-2 font-mono">{inv.po || '—'}</td>
                               <td className="p-2 text-right font-mono">{fmtN((inv.qty || 0), 2)}</td>
                               <td className="p-2 text-right font-mono">{inv.pricePerMt ? `$${fmtN(inv.pricePerMt, 2)}` : '—'}</td>
                               <td className="p-2 text-right font-mono font-bold">${effectiveInvoiceAmount(inv).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                               <td className="p-2">{inv.date}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                {/* One load on several contracts — existing invoices whose lines are rebuilt, a line per sheet row */}
+                {(invoiceSyncPreview.lineRebuilds || []).length > 0 && (
+                  <div>
+                    <h4 className="text-[10px] uppercase font-bold mb-2 opacity-70 text-sky-800" title="The sheet bills these invoices on several rows — the same invoice # and BOL, a row per split / contract. Each becomes one invoice with a line per row; QTY and amount are the rows' totals, and each contract's balance counts only its own line.">One Load, Several Contracts — a Line per Contract ({invoiceSyncPreview.lineRebuilds!.length})</h4>
+                    <div className="border border-sky-300 overflow-hidden max-h-72 overflow-y-auto">
+                      <table className="w-full text-xs">
+                        <thead className="bg-sky-50 border-b border-sky-200 sticky top-0">
+                          <tr>
+                            <th className="p-2 text-left font-bold">Invoice #</th>
+                            <th className="p-2 text-left font-bold">BOL</th>
+                            <th className="p-2 text-left font-bold">Customer</th>
+                            <th className="p-2 text-left font-bold">Lines Now</th>
+                            <th className="p-2 text-left font-bold">Lines from the Sheet</th>
+                            <th className="p-2 text-right font-bold">QTY (MT)</th>
+                            <th className="p-2 text-right font-bold">Amount</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {invoiceSyncPreview.lineRebuilds!.map(q => (
+                            <tr key={q.id} className="border-b border-sky-100 align-top">
+                              <td className="p-2 font-mono font-bold">{q.invoiceNumber || '—'}</td>
+                              <td className="p-2 font-mono">{q.bolNumber}</td>
+                              <td className="p-2">{q.customer || '—'}</td>
+                              <td className="p-2 font-mono text-[10px] opacity-60">{q.fromLines.length ? q.fromLines.map((l, i) => <div key={i} className="whitespace-nowrap">{l}</div>) : '—'}</td>
+                              <td className="p-2 font-mono text-[10px]">{q.lineItems.map(li => (
+                                <div key={li.id} className="whitespace-nowrap">{li.splitNo || li.contractNumber || '—'} · {fmtN(li.totalWeight || 0, 2)} MT{li.mtAmount ? ` @ $${fmtN(li.mtAmount, 2)}` : ' · no price in the sheet'}</div>
+                              ))}</td>
+                              <td className="p-2 text-right font-mono whitespace-nowrap">{fmtN(q.fromQty, 2)} → <span className="font-bold">{fmtN(q.toQty, 2)}</span></td>
+                              <td className="p-2 text-right font-mono whitespace-nowrap">${fmtN(q.fromAmount, 2)} → {q.toAmount > 0
+                                ? <span className="font-bold">${fmtN(q.toAmount, 2)}</span>
+                                : <span className="font-bold" title="A line has no price in the sheet — the amount comes from its contract's price">from contract</span>}</td>
                             </tr>
                           ))}
                         </tbody>
@@ -25274,7 +25384,7 @@ export default function App() {
               <div className="bg-[#F5F5F5] border-t border-[#141414] px-6 py-4 flex items-center justify-between">
                 <button onClick={() => setInvoiceSyncPreview(null)} className="px-4 py-2 border border-[#141414] text-[11px] font-bold uppercase hover:bg-white">Cancel</button>
                 <button
-                  disabled={invoiceSyncPreview.newInvoices.length === 0 && invoiceSyncPreview.updatedInvoices.length === 0 && !(invoiceSyncPreview.productCorrections || []).length && invoiceSyncPoFix.size === 0 && invoiceSyncDelete.size === 0}
+                  disabled={invoiceSyncPreview.newInvoices.length === 0 && invoiceSyncPreview.updatedInvoices.length === 0 && !(invoiceSyncPreview.productCorrections || []).length && !(invoiceSyncPreview.lineRebuilds || []).length && invoiceSyncPoFix.size === 0 && invoiceSyncDelete.size === 0}
                   onClick={() => {
                     const del = invoiceSyncDelete.size;
                     if (del) {
@@ -25295,6 +25405,8 @@ export default function App() {
                     if (n) parts.push(`Import ${n}`);
                     if (u) parts.push(`Update ${u}`);
                     if (pc) parts.push(`Fix ${pc} product${pc === 1 ? '' : 's'}`);
+                    const lr = (invoiceSyncPreview.lineRebuilds || []).length;
+                    if (lr) parts.push(`Split ${lr} into contract lines`);
                     const pf = invoiceSyncPoFix.size;
                     if (pf) parts.push(`Fix ${pf} PO${pf === 1 ? '' : 's'}`);
                     const dl = invoiceSyncDelete.size;
@@ -30109,7 +30221,7 @@ export default function App() {
                 const [popupContract, popupFilter] = raw.includes(':') ? raw.split(':') : [raw, 'all'];
                 // Cancelled/Credit invoices don't take volume — exclude them, and
                 // normalise BOLs so the taken/on-order split matches everywhere else.
-                const invoicedBols = new Set(invoices.filter(inv => inv.status !== 'Cancelled' && inv.status !== 'Credit' && inv.bolNumber).map(inv => (inv.bolNumber || '').trim().toUpperCase()));
+                const invoicedBols = new Set(invoices.filter(inv => inv.status !== 'Cancelled' && inv.status !== 'Credit' && inv.bolNumber).flatMap(inv => invoiceBolKeys(inv)));
                 const titleLabel = popupFilter === 'taken'
                   ? 'Invoices on Contract'
                   : popupFilter === 'onorder'
@@ -30139,13 +30251,9 @@ export default function App() {
                     return <div className="p-8 text-center text-xs opacity-50 italic">No invoices on this contract.</div>;
                   }
                   const invQty = contractInvoices.reduce((s, inv) => s + invoiceQtyForContract(inv, popupContract), 0);
-                  // A merged invoice (one load on several contracts) shows only this
-                  // contract's lines — qty and amount.
-                  const amountForContract = (inv: Invoice): number => {
-                    if (!(inv.mergedInvoiceNumbers || []).length) return effectiveInvoiceAmount(inv);
-                    return (inv.lineItems || []).filter(li => invoiceMatchesContract({ ...inv, mergedInvoiceNumbers: inv.mergedInvoiceNumbers, lineItems: [li] }, popupContract))
-                      .reduce((s, li) => s + (li.lineAmount || 0), 0);
-                  };
+                  // An invoice whose lines are on several contracts (one load that
+                  // needed more than one) shows only this contract's lines — qty and amount.
+                  const amountForContract = (inv: Invoice): number => invoiceAmountForContract(inv, popupContract, effectiveInvoiceAmount(inv));
                   const invAmount = contractInvoices.reduce((s, inv) => s + amountForContract(inv), 0);
                   return (
                     <table className="w-full text-xs">

@@ -2010,6 +2010,32 @@ export interface InvoiceQtyOverwrite {
   beforeLines?: string;
 }
 
+/** An existing invoice the sheet bills on SEVERAL rows — one load that needed
+ *  more than one contract: the same invoice number and BOL, a row per split /
+ *  contract, each with its own QTY (MT) and price. Its lines become one per row
+ *  (QTY = their sum, amount = their amounts). Applied only while the live
+ *  invoice still has the lines (`beforeLines`) and QTY (`fromQty`) read here. */
+export interface InvoiceLineRebuild {
+  id: string;
+  invoiceNumber: string;
+  bolNumber: string;
+  customer: string;
+  fromQty: number;
+  toQty: number;
+  fromAmount: number;
+  toAmount: number;
+  /** "S04766.E28 5.00 MT" per current line — what the preview shows as before. */
+  fromLines: string[];
+  lineItems: OrderLineItem[];
+  beforeLines: string;
+  /** Header contract / split lists ("A, B"). */
+  contractNumber: string;
+  splitNo: string;
+  /** The one price every line shares, or null when they differ (the table then
+   *  shows amount ÷ QTY). */
+  pricePerMt: number | null;
+}
+
 /** An existing invoice whose PO differs (by numeric value) from the sheet's.
  *  Flagged only — the preview lets the user pick which to replace. */
 export interface InvoicePoMismatch {
@@ -2049,6 +2075,9 @@ export interface InvoiceSyncResult {
   productCorrections?: InvoiceProductCorrection[];
   /** Existing invoices whose QTY (MT) is replaced by the sheet's. */
   qtyOverwrites?: InvoiceQtyOverwrite[];
+  /** Existing invoices the sheet bills on several rows (one load, several
+   *  contracts) whose lines are rebuilt — a line per row. */
+  lineRebuilds?: InvoiceLineRebuild[];
   /** Existing invoices whose PO differs from the sheet's (not changed unless picked). */
   poMismatches?: InvoicePoMismatch[];
   /** Existing invoices the sheet doesn't list though it bills their BOL (not deleted unless picked). */
@@ -2073,7 +2102,7 @@ export function parsedRowsToInvoicesConfigured(
   const tabByName = new Map<string, ConfiguredTab>();
   for (const t of configured) tabByName.set(t.tabName, t);
 
-  const result: InvoiceSyncResult = { newInvoices: [], updatedInvoices: [], productCorrections: [], qtyOverwrites: [], poMismatches: [], notInSheet: [], bolRenames: [], skipped: [], errors: [] };
+  const result: InvoiceSyncResult = { newInvoices: [], updatedInvoices: [], productCorrections: [], qtyOverwrites: [], lineRebuilds: [], poMismatches: [], notInSheet: [], bolRenames: [], skipped: [], errors: [] };
   const poMismatchIds = new Set<string>();
   // Unique BOLs: a NEW invoice whose sheet BOL is already on an invoice (in the
   // app, or imported earlier in this run) gets "<BOL>-N". `suffixTaken` also
@@ -2187,6 +2216,104 @@ export function parsedRowsToInvoicesConfigured(
   for (const o of existingOrders) {
     if (o.bolNumber) ordersByBol.set(o.bolNumber.trim().toUpperCase(), o);
   }
+
+  // Catalog product for a row (the BOL prefix hints the format; retried without).
+  const resolveRowProduct = (row: ParsedOrderRow) => {
+    const tabFormat = tabByName.get(row.tab)?.expectedFormat ?? tabDefaults(row.tab).expectedFormat;
+    const prefix = (row.bolNumber || '').trim().charAt(0).toUpperCase();
+    const fmt = prefix === 'B' ? 'Bulk' : prefix === 'P' ? 'Bagged' : prefix === 'L' ? 'Liquid' : prefix === 'T' ? 'Tote' : tabFormat;
+    let refs = resolveProduct(row.productRaw, skus, qaProducts, fmt);
+    if (!refs.productKey && fmt) {
+      const loose = resolveProduct(row.productRaw, skus, qaProducts);
+      if (loose.productKey) refs = loose;
+    }
+    return refs;
+  };
+
+  // ONE LOAD, SEVERAL CONTRACTS: the sheet bills it as several rows under the
+  // same invoice number and BOL — a row per split / contract, each with its own
+  // QTY (MT) and price. Those rows are ONE invoice with a line per row; reading
+  // them one at a time kept only the first row (the rest were skipped as
+  // "already read"), so the invoice showed one line, one contract and part of
+  // the load. Rows repeating the same split + contract are copies, not lines.
+  const rowUsable = (row: ParsedOrderRow) => !isCancelledStatus(row.status) && isInvoicedValue(row.invoiceNumber)
+    && !!(row.bolNumber || '').trim() && !!row.shipmentDate
+    && Number.isFinite(row.quantityMT) && row.quantityMT > 0 && row.quantityMT <= MAX_ORDER_MT;
+  const multiRows = new Map<string, ParsedOrderRow[]>();
+  {
+    const byNumber = new Map<string, ParsedOrderRow[]>();
+    for (const row of parsed) {
+      if (!rowUsable(row)) continue;
+      const n = row.invoiceNumber.trim().toUpperCase();
+      const arr = byNumber.get(n); if (arr) arr.push(row); else byNumber.set(n, [row]);
+    }
+    for (const [n, rows] of byNumber) {
+      if (rows.length < 2) continue;
+      if (new Set(rows.map(x => bolKeyOf(x.bolNumber))).size !== 1) continue;
+      const keys = rows.map(x => `${(x.splitNumber || '').trim().toUpperCase()}|${(x.contractNumber || '').trim().toUpperCase()}`);
+      if (new Set(keys).size !== keys.length) continue;
+      multiRows.set(n, rows);
+    }
+  }
+  const r3 = (n: number) => Math.round(n * 1000) / 1000;
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  const uniqJoin = (vals: Array<string | undefined>) => [...new Set(vals.map(v => (v || '').trim()).filter(Boolean))].join(', ');
+  /** A line per sheet row. A base line on the same split (or contract) whose
+   *  product agrees with the row keeps its id and product; else the row's
+   *  catalog product. QTY, contract, split and price always come from the row. */
+  const buildRowLines = (rows: ParsedOrderRow[], bases: OrderLineItem[]): OrderLineItem[] => {
+    const usedIds = new Set<string>();
+    const usedIdx = new Set<number>();
+    return rows.map((g, gi) => {
+      const refs = resolveRowProduct(g);
+      const cn = (g.contractNumber || '').trim();
+      const split = (g.splitNumber || '').trim();
+      const same = (a?: string, b?: string) => !!a && !!b && a.trim().toUpperCase() === b.trim().toUpperCase();
+      const fits = (li: OrderLineItem, i: number) => !usedIdx.has(i) && !usedIds.has(li.id) && linesMatchSheet([li], refs, g.productRaw);
+      let bi = bases.findIndex((li, i) => fits(li, i) && same(li.splitNo, split));
+      if (bi < 0) bi = bases.findIndex((li, i) => fits(li, i) && !li.splitNo && same(li.contractNumber, cn));
+      const base = bi >= 0 ? bases[bi] : undefined;
+      if (base) { usedIdx.add(bi); usedIds.add(base.id); }
+      const qty = r3(g.quantityMT);
+      const w = base && base.netWeightPerUnit > 0 ? base.netWeightPerUnit : 1;
+      const sheetPrice = Number.isFinite(g.pricePerMt) && g.pricePerMt > 0 ? g.pricePerMt : 0;
+      const ppm = sheetPrice || Number(base?.mtAmount) || 0;
+      const line: OrderLineItem = {
+        ...(base || {}),
+        id: base?.id || `LI-IMPORT-${Date.now()}-${gi}-${Math.random().toString(36).slice(2, 9)}`,
+        productName: base?.productName || refs.productName,
+        ...((base?.productDisplayName || refs.productDisplayName) ? { productDisplayName: base?.productDisplayName || refs.productDisplayName } : {}),
+        ...((base?.productKey || refs.productKey) ? { productKey: base?.productKey || refs.productKey } : {}),
+        qty: w === 1 ? qty : r3(qty / w),
+        netWeightPerUnit: w,
+        totalWeight: qty,
+        contractNumber: cn || base?.contractNumber || '',
+        ...(split ? { splitNo: split } : {}),
+        unitAmount: r2(ppm * w),
+        mtAmount: ppm,
+        lineAmount: r2(ppm * qty),
+      };
+      return stripUndefined(line);
+    });
+  };
+  /** Header totals for a line per row. A row with no price in the sheet
+   *  ("UPDATE LIST") leaves the amount 0, as a single unpriced row does: the
+   *  app then prices that line from its contract instead of showing a part sum. */
+  const rowLinesHeader = (rows: ParsedOrderRow[], lines: OrderLineItem[]) => {
+    const prices = new Set(lines.map(li => Number(li.mtAmount) || 0));
+    const allPriced = lines.every(li => (Number(li.mtAmount) || 0) > 0);
+    return {
+      qty: r3(lines.reduce((s, li) => s + (Number(li.totalWeight) || 0), 0)),
+      amount: allPriced ? r2(lines.reduce((s, li) => s + (Number(li.lineAmount) || 0), 0)) : 0,
+      pricePerMt: allPriced && prices.size === 1 ? [...prices][0] : null,
+      contractNumber: uniqJoin(rows.map(x => x.contractNumber)),
+      splitNo: uniqJoin(rows.map(x => x.splitNumber)),
+    };
+  };
+  /** Comparable form of a set of lines: contract, split, MT and amount. */
+  const linesSig = (lines: OrderLineItem[]) => JSON.stringify(lines
+    .map(li => [(li.contractNumber || '').trim().toUpperCase(), (li.splitNo || '').trim().toUpperCase(), r3(Number(li.totalWeight) || 0), r2(Number(li.lineAmount) || 0)])
+    .sort((a, b) => String(a).localeCompare(String(b))));
 
   for (const r of parsed) {
     try {
@@ -2357,6 +2484,10 @@ export function parsedRowsToInvoicesConfigured(
         });
         continue;
       }
+      // One load on several contracts (several rows, one invoice number): its
+      // FIRST row reads them all — a line each; the other rows add nothing more.
+      const group = multiRows.get(invU);
+      if (group && group[0] !== r) continue;
       if (existingInv) {
         if (updatedInvoiceIds.has(existingInv.id)) {
           result.skipped.push({ tab: r.tab, bolNumber: r.bolNumber, invoiceNumber: r.invoiceNumber, reason: 'Existing invoice already updated earlier in this run' });
@@ -2387,8 +2518,10 @@ export function parsedRowsToInvoicesConfigured(
           }
         }
         if (blank(base.invoiceNumber) && r.invoiceNumber) patch.invoiceNumber = r.invoiceNumber;
-        if (blank(base.contractNumber) && r.contractNumber) patch.contractNumber = r.contractNumber;
-        if (blank(base.splitNo) && r.splitNumber) patch.splitNo = r.splitNumber;
+        // (Several rows: contract, split, price, QTY and lines come from the
+        // line rebuild below, from every row — never from this one alone.)
+        if (!group && blank(base.contractNumber) && r.contractNumber) patch.contractNumber = r.contractNumber;
+        if (!group && blank(base.splitNo) && r.splitNumber) patch.splitNo = r.splitNumber;
         if (blank(base.carrier) && carrierCanonical) patch.carrier = carrierCanonical;
         if (blank(base.location) && explicit?.defaultLocation) patch.location = explicit.defaultLocation;
         if (blank(base.papsNo) && r.papsNo) patch.papsNo = r.papsNo;
@@ -2400,8 +2533,8 @@ export function parsedRowsToInvoicesConfigured(
         if (blank(base.deliveryDate) && r.deliveryDate) patch.deliveryDate = r.deliveryDate;
         // Pricing backfill — price and amount filled independently, each only
         // when the existing invoice is missing it (never overwrites a value).
-        if (pricePerMt > 0 && blank(existingInv.pricePerMt)) patch.pricePerMt = pricePerMt;
-        if (!existingInv.amount || existingInv.amount === 0) {
+        if (!group && pricePerMt > 0 && blank(existingInv.pricePerMt)) patch.pricePerMt = pricePerMt;
+        if (!group && (!existingInv.amount || existingInv.amount === 0)) {
           // Use the invoice's own $/MT when it has one, else the sheet's; × the
           // sheet's QTY (MT), which replaces the invoice's (below).
           const effPpm = (existingInv.pricePerMt && existingInv.pricePerMt > 0) ? existingInv.pricePerMt : pricePerMt;
@@ -2419,7 +2552,7 @@ export function parsedRowsToInvoicesConfigured(
           const sheetQty = Math.round(r.quantityMT * 1000) / 1000;
           const curQty = Number(base.qty) || 0;
           const at2 = (n: number) => Math.round(n * 100) / 100;
-          if (sheetQty > 0 && at2(curQty) !== at2(sheetQty)) {
+          if (!group && sheetQty > 0 && at2(curQty) !== at2(sheetQty)) {
             patch.qty = sheetQty;
             const ppm = Number(base.pricePerMt) || 0;
             const curAmt = Number(base.amount) || 0;
@@ -2438,14 +2571,14 @@ export function parsedRowsToInvoicesConfigured(
           }
         }
         // Line-item backfill from a matching order when the invoice has none.
-        if ((!existingInv.lineItems || existingInv.lineItems.length === 0) && lineItems && lineItems.length) {
+        if (!group && (!existingInv.lineItems || existingInv.lineItems.length === 0) && lineItems && lineItems.length) {
           patch.lineItems = lineItems;
         }
         // Product correction — only for invoices this sync created (INV-IMPORT),
         // whose lines contradict the sheet's product. Never touches invoices
         // billed in the app.
         let corrected = false;
-        if ((existingInv.id || '').startsWith('INV-IMPORT-') && builtLine
+        if (!group && (existingInv.id || '').startsWith('INV-IMPORT-') && builtLine
           && existingInv.lineItems && existingInv.lineItems.length
           && !linesMatchSheet(existingInv.lineItems, productRefs, r.productRaw)) {
           const fixedLine: OrderLineItem = {
@@ -2464,10 +2597,42 @@ export function parsedRowsToInvoicesConfigured(
           });
           corrected = true;
         }
+        // Several rows: a line per row (keeping the invoice's own line, or the
+        // order's, for a split or contract it already has). Offered only when the
+        // lines, QTY or contract / split lists differ from the sheet's.
+        let rebuilt = false;
+        if (group) {
+          const cur = existingInv.lineItems || [];
+          const lines = buildRowLines(group, [...cur, ...(orderLinesOk ? linkedOrder!.lineItems : [])]);
+          const h = rowLinesHeader(group, lines);
+          const unchanged = linesSig(cur) === linesSig(lines)
+            && r3(Number(existingInv.qty) || 0) === h.qty
+            && (existingInv.contractNumber || '').trim() === h.contractNumber
+            && (existingInv.splitNo || '').trim() === h.splitNo;
+          if (!unchanged) {
+            result.lineRebuilds!.push({
+              id: existingInv.id,
+              invoiceNumber: existingInv.invoiceNumber || r.invoiceNumber,
+              bolNumber: existingInv.bolNumber,
+              customer: existingInv.customer || '',
+              fromQty: Number(existingInv.qty) || 0,
+              toQty: h.qty,
+              fromAmount: Number(existingInv.amount) || 0,
+              toAmount: h.amount,
+              fromLines: cur.map(li => `${(li.splitNo || li.contractNumber || '—').trim()} ${(Number(li.totalWeight) || 0).toFixed(2)} MT`),
+              lineItems: lines,
+              beforeLines: JSON.stringify(cur),
+              contractNumber: h.contractNumber,
+              splitNo: h.splitNo,
+              pricePerMt: h.pricePerMt,
+            });
+            rebuilt = true;
+          }
+        }
         if (Object.keys(patch).length > 0 || qtyOverwritten) {
           merged.set(existingInv.id, stripUndefined({ ...base, ...patch }));
           updatedInvoiceIds.add(existingInv.id);
-        } else if (corrected) {
+        } else if (corrected || rebuilt) {
           updatedInvoiceIds.add(existingInv.id);
         } else {
           result.skipped.push({ tab: r.tab, bolNumber: r.bolNumber, invoiceNumber: r.invoiceNumber, reason: 'Existing invoice already has all the available info' });
@@ -2493,28 +2658,42 @@ export function parsedRowsToInvoicesConfigured(
       invoiceBolsHeld.add(bolKeyOf(bolNumber));
       suffixTaken.add(bolKeyOf(bolNumber));
 
+      // Several rows (one load, several contracts): a line per row, totals summed.
+      const groupLines = group ? buildRowLines(group, orderLinesOk ? linkedOrder!.lineItems : []) : undefined;
+      const gh = group && groupLines ? rowLinesHeader(group, groupLines) : undefined;
       const newInvoice: Invoice = {
         id: `INV-IMPORT-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
         invoiceNumber: r.invoiceNumber,
         bolNumber,
         ...(bolNumber !== sheetBol ? { sourceBolNumber: sheetBol } : {}),
         customer: customerCanonical,
-        product: productRefs.productDisplayName || productRefs.productName,
+        product: group
+          ? uniqJoin(group.map(g => { const rf = resolveRowProduct(g); return rf.productDisplayName || rf.productName; }))
+          : (productRefs.productDisplayName || productRefs.productName),
         po: r.poNumber,
-        qty: r.quantityMT,
+        qty: gh ? gh.qty : r.quantityMT,
         carrier: carrierCanonical || '',
-        amount,
+        amount: gh ? gh.amount : amount,
         shipmentId: linkedOrder?.id || '',
         date: r.shipmentDate,
         // The sheet's loading / delivery dates — shown as Shipment / Delivery Date.
         ...(r.shipmentDate ? { shipmentDate: r.shipmentDate } : {}),
         ...(r.deliveryDate ? { deliveryDate: r.deliveryDate } : {}),
         status: 'Open',
-        ...(pricePerMt > 0 ? { pricePerMt } : {}),
-        ...(r.splitNumber ? { splitNo: r.splitNumber } : {}),
-        ...(r.contractNumber ? { contractNumber: r.contractNumber } : {}),
+        ...(gh
+          ? {
+            ...(gh.pricePerMt != null ? { pricePerMt: gh.pricePerMt } : {}),
+            ...(gh.splitNo ? { splitNo: gh.splitNo } : {}),
+            ...(gh.contractNumber ? { contractNumber: gh.contractNumber } : {}),
+            lineItems: groupLines,
+          }
+          : {
+            ...(pricePerMt > 0 ? { pricePerMt } : {}),
+            ...(r.splitNumber ? { splitNo: r.splitNumber } : {}),
+            ...(r.contractNumber ? { contractNumber: r.contractNumber } : {}),
+            ...(lineItems ? { lineItems } : {}),
+          }),
         ...(explicit?.defaultLocation ? { location: explicit.defaultLocation } : {}),
-        ...(lineItems ? { lineItems } : {}),
         ...(r.papsNo ? { papsNo: r.papsNo } : {}),
         ...(r.customsEntryNo ? { customsEntryNo: r.customsEntryNo } : {}),
         ...(r.reversals ? { reversals: r.reversals } : {}),
