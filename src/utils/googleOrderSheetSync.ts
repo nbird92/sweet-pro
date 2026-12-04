@@ -2003,6 +2003,19 @@ export interface InvoiceQtyOverwrite {
   toAmount?: number;
 }
 
+/** An existing invoice whose PO differs (by numeric value) from the sheet's.
+ *  Flagged only — the preview lets the user pick which to replace. */
+export interface InvoicePoMismatch {
+  id: string;
+  invoiceNumber: string;
+  bolNumber: string;
+  customer: string;
+  tab: string;
+  /** The invoice's PO when read: a fix applies only if it is unchanged since. */
+  appPo: string;
+  sheetPo: string;
+}
+
 export interface InvoiceSyncResult {
   newInvoices: Invoice[];
   /** Existing invoices that had missing fields backfilled from the sheet. */
@@ -2011,6 +2024,8 @@ export interface InvoiceSyncResult {
   productCorrections?: InvoiceProductCorrection[];
   /** Existing invoices whose QTY (MT) is replaced by the sheet's. */
   qtyOverwrites?: InvoiceQtyOverwrite[];
+  /** Existing invoices whose PO differs from the sheet's (not changed unless picked). */
+  poMismatches?: InvoicePoMismatch[];
   skipped: Array<{ tab: string; bolNumber: string; invoiceNumber: string; reason: string }>;
   errors: Array<{ tab: string; rowIdx: number; message: string }>;
 }
@@ -2028,7 +2043,8 @@ export function parsedRowsToInvoicesConfigured(
   const tabByName = new Map<string, ConfiguredTab>();
   for (const t of configured) tabByName.set(t.tabName, t);
 
-  const result: InvoiceSyncResult = { newInvoices: [], updatedInvoices: [], productCorrections: [], qtyOverwrites: [], skipped: [], errors: [] };
+  const result: InvoiceSyncResult = { newInvoices: [], updatedInvoices: [], productCorrections: [], qtyOverwrites: [], poMismatches: [], skipped: [], errors: [] };
+  const poMismatchIds = new Set<string>();
 
   // Does a set of line items describe the SAME product as the sheet row? Lines
   // inherited from the order on the same BOL used to win unconditionally, so a
@@ -2259,6 +2275,25 @@ export function parsedRowsToInvoicesConfigured(
         // Compare against what earlier rows in this run already filled.
         const base = merged.get(existingInv.id) || existingInv;
         if (blank(base.po) && r.poNumber) patch.po = r.poNumber;
+        // PO check: an invoice whose PO differs from the sheet's (by numeric
+        // value) is FLAGGED, never silently changed — the preview lists it and
+        // the user ticks the ones to replace with the sheet's PO.
+        {
+          const sheetPo = (r.poNumber || '').trim();
+          const appPo = (base.po || '').trim();
+          if (sheetPo && appPo && poKey(sheetPo) !== poKey(appPo) && !poMismatchIds.has(existingInv.id)) {
+            poMismatchIds.add(existingInv.id);
+            result.poMismatches!.push({
+              id: existingInv.id,
+              invoiceNumber: existingInv.invoiceNumber || r.invoiceNumber,
+              bolNumber: existingInv.bolNumber,
+              customer: existingInv.customer || '',
+              tab: r.tab,
+              appPo,
+              sheetPo,
+            });
+          }
+        }
         if (blank(base.invoiceNumber) && r.invoiceNumber) patch.invoiceNumber = r.invoiceNumber;
         if (blank(base.contractNumber) && r.contractNumber) patch.contractNumber = r.contractNumber;
         if (blank(base.splitNo) && r.splitNumber) patch.splitNo = r.splitNumber;
