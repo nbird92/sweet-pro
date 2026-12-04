@@ -46,6 +46,9 @@ export interface CustomerReportData {
   byMonth: Record<string, number>;
   /** Product × month rows (12 MT values) for salesYear (the table under the chart). */
   salesRows: { name: string; values: number[] }[];
+  /** What the sales rows are — 'Product' (default) or 'Product Group' (the
+   *  Sales Reports "Sales by" choice). Titles the table and its first column. */
+  salesRowsLabel?: string;
   contracts: CustomerReportContract[];
   orders: CustomerReportOrder[];
 }
@@ -192,7 +195,8 @@ export function renderCustomerReportInto(doc: jsPDF, data: CustomerReportData): 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.5);
   doc.setTextColor(...INK);
-  doc.text(`Invoiced Sales by Product (MT) — ${salesYear}`, M, y);
+  const rowsLabel = data.salesRowsLabel || 'Product';
+  doc.text(`Invoiced Sales by ${rowsLabel} (MT) — ${salesYear}`, M, y);
   y += 2;
   const MAX_PRODUCTS = 5;
   const sorted = [...data.salesRows].sort((a, b) => b.values.reduce((s, v) => s + v, 0) - a.values.reduce((s, v) => s + v, 0));
@@ -207,7 +211,7 @@ export function renderCustomerReportInto(doc: jsPDF, data: CustomerReportData): 
   autoTable(doc, {
     startY: y,
     margin: { left: M, right: M },
-    head: [['Product', ...MONTHS, 'Total (MT)']],
+    head: [[rowsLabel, ...MONTHS, 'Total (MT)']],
     body: salesBody,
     foot: shown.length ? [['Total', ...colTotals.map(cell), num(colTotals.reduce((a, b) => a + b, 0))]] : undefined,
     styles: { fontSize: 6.5, cellPadding: 1.4, textColor: INK, lineColor: [225, 225, 220], lineWidth: 0.2, halign: 'center' },

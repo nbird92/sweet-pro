@@ -1435,7 +1435,9 @@ export default function ReportsPage({
       contractCount: row.contractCount,
       remainingTotal: row.remainingTotal,
       byMonth: monthlyFor(row.memberIds).byMonth,
-      salesRows: members.length ? customerSalesRows(members, invoices, reportProductLabel, reportYear, invoiceLineLabel) : [],
+      // Same rows as the on-screen table: per product, or per product group.
+      salesRows: members.length ? customerSalesRows(members, invoices, reportProductLabel, reportYear, invoiceLineLabel, { groupBy: reportProductsBy, productGroupOf }) : [],
+      salesRowsLabel: reportProductsBy === 'productGroup' ? 'Product Group' : 'Product',
       orders: currentOrdersFor(row.memberIds),
       contracts: row.contractRows,
     });
@@ -1443,7 +1445,7 @@ export default function ReportsPage({
       if (prev?.url) URL.revokeObjectURL(prev.url);
       return { url: blobUrl, blob, filename, customerId: row.id, memberIds: row.memberIds, customer: row.customer };
     });
-  }, [customers, invoices, reportProductLabel, reportYear, customerMonthlySales, currentOrdersFor]);
+  }, [customers, invoices, reportProductLabel, reportYear, customerMonthlySales, currentOrdersFor, invoiceLineLabel, reportProductsBy, productGroupOf]);
 
   const closeReportPdf = () => {
     setReportPdf(prev => { if (prev?.url) URL.revokeObjectURL(prev.url); return null; });
