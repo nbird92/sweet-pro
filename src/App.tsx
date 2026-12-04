@@ -6518,7 +6518,7 @@ export default function App() {
     let filename: string;
     try {
       const gen = generateBolPdf({
-        shipment, order, customer, carrier,
+        shipment, order: withDocProductLabels(order), customer, carrier,
         shipFromLocation: shipFromLoc,
         shipToCustomer: customer,
         shipToLocation: shipToLoc,
@@ -7049,6 +7049,35 @@ export default function App() {
     return c.dayShift ? `${c.time} (${c.dayShift > 0 ? '+' : '−'}${Math.abs(c.dayShift)}d)` : c.time;
   };
 
+  /** Name each product on a document (BOL, Packing List, Scale Ticket) the way
+   *  the app's tables and the COA do. A line with no catalog Product Name — a
+   *  sheet grade code such as "LC100X" on a sync-imported invoice — printed raw
+   *  on the BOL and Scale Ticket while the invoice and its COA showed the catalog
+   *  product ("LC325"). Lines that already carry a Product Name keep it, and a
+   *  bare format word ("Bulk") with no catalog key is printed as is rather than
+   *  guessed at. order.product (the Scale Ticket's Goods Ordered) follows. */
+  const withDocProductLabels = (order?: Order): Order | undefined => {
+    if (!order) return order;
+    if (!order.lineItems?.length) {
+      const p = (order.product || '').trim();
+      if (!p || p.includes(',') || !/\d/.test(p)) return order;
+      const label = productToShortform(p);
+      return label && label !== p ? { ...order, product: label } : order;
+    }
+    let changed = false;
+    const lineItems = order.lineItems.map(li => {
+      if ((li.productDisplayName || '').trim()) return li;
+      if (!li.productKey && !/\d/.test(li.productName || '')) return li;
+      const label = lineItemToShortform(li);
+      if (!label || label === li.productName) return li;
+      changed = true;
+      return { ...li, productDisplayName: label };
+    });
+    if (!changed) return order;
+    const names = lineItems.map(li => li.productDisplayName || li.productName).filter(Boolean);
+    return { ...order, lineItems, product: [...new Set(names)].join(', ') };
+  };
+
   /** Resolve everything a shipment document (BOL / document package) draws from,
    *  so a document opened from the SHIPMENT SCHEDULE carries the same data as one
    *  opened from the invoice table: the order linked by BOL (else the invoice's
@@ -7085,7 +7114,7 @@ export default function App() {
       if (order) order = { ...order, lineItems: rescaleLineItemsToMt(order.lineItems || [], scaledMt) };
     }
     if (!(ship.location || '').trim() && (shipFromLoc?.name || locRef)) ship = { ...ship, location: shipFromLoc?.name || locRef };
-    return { shipment: ship, order, shipFromLoc };
+    return { shipment: ship, order: withDocProductLabels(order), shipFromLoc };
   };
 
   const handleGenerateBol = (rawShipment: Shipment, orderOverride?: Order) => {
