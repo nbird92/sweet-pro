@@ -11846,6 +11846,30 @@ export default function App() {
   // has thousands of invoices so click / scroll / load stays fast.
   const INVOICE_PAGE_SIZE = 200;
   const [invoiceVisibleCount, setInvoiceVisibleCount] = useState(INVOICE_PAGE_SIZE);
+  // Invoice table: show only invoices whose BOL or PO number is on another invoice.
+  const [invoiceDupOnly, setInvoiceDupOnly] = useState(false);
+  /** Invoices that share a BOL number, and invoices that share a PO number
+   *  (compared by numeric value, as everywhere else), each keyed by invoice id →
+   *  every invoice in its group. The invoice table highlights them so a wrong BOL
+   *  or PO stands out. Split invoices legitimately share a BOL; the tooltip lists
+   *  the others (customer, PO, split) so they can be told apart. */
+  const invoiceDuplicates = useMemo(() => {
+    const group = (keyOf: (i: Invoice) => string): Map<string, Invoice[]> => {
+      const byKey = new Map<string, Invoice[]>();
+      for (const inv of invoices) {
+        const k = keyOf(inv);
+        if (!k) continue;
+        const arr = byKey.get(k);
+        if (arr) arr.push(inv); else byKey.set(k, [inv]);
+      }
+      const byId = new Map<string, Invoice[]>();
+      for (const arr of byKey.values()) if (arr.length > 1) for (const inv of arr) byId.set(inv.id, arr);
+      return byId;
+    };
+    const bol = group(i => (i.bolNumber || '').trim().toUpperCase());
+    const po = group(i => ((i.po || '').trim() ? poKey(i.po) : ''));
+    return { bol, po, count: new Set([...bol.keys(), ...po.keys()]).size };
+  }, [invoices]);
   const ORDER_PAGE_SIZE = 200;
   const [orderVisibleCount, setOrderVisibleCount] = useState(ORDER_PAGE_SIZE);
   const CONTRACT_PAGE_SIZE = 200;
@@ -15611,6 +15635,34 @@ export default function App() {
         filteredInvoices = [...filteredInvoices].sort((a, b) =>
           (toIsoDateSafe(b.date) || '').localeCompare(toIsoDateSafe(a.date) || ''));
       }
+      // "Duplicates" toggle: only invoices whose BOL or PO is on another invoice,
+      // each set kept together (by BOL, else PO), newest set first — unless a
+      // column sort is chosen.
+      if (invoiceDupOnly) {
+        filteredInvoices = filteredInvoices.filter(inv => invoiceDuplicates.bol.has(inv.id) || invoiceDuplicates.po.has(inv.id));
+        if (!sortConfig) {
+          const setKey = (inv: Invoice) => invoiceDuplicates.bol.has(inv.id)
+            ? `BOL|${(inv.bolNumber || '').trim().toUpperCase()}`
+            : `PO|${poKey(inv.po)}`;
+          const newest = new Map<string, string>();
+          for (const inv of filteredInvoices) {
+            const k = setKey(inv); const d = toIsoDateSafe(inv.date) || '';
+            if (d > (newest.get(k) || '')) newest.set(k, d);
+          }
+          filteredInvoices = [...filteredInvoices].sort((a, b) => {
+            const ka = setKey(a), kb = setKey(b);
+            return (newest.get(kb) || '').localeCompare(newest.get(ka) || '') || ka.localeCompare(kb)
+              || (toIsoDateSafe(b.date) || '').localeCompare(toIsoDateSafe(a.date) || '');
+          });
+        }
+      }
+      // Tooltip for a duplicated BOL / PO cell: the OTHER invoices that carry it.
+      const dupTitle = (label: string, value: string, group: Invoice[], self: Invoice): string => {
+        const others = group.filter(x => x.id !== self.id);
+        const lines = others.slice(0, 10).map(x => `• ${x.invoiceNumber || '(no invoice #)'} — ${x.customer || '?'} · BOL ${x.bolNumber || '—'} · PO ${x.po || '—'}${x.splitNo ? ` · split ${x.splitNo}` : ''} · ${x.date || ''}`);
+        if (others.length > 10) lines.push(`• +${others.length - 10} more`);
+        return `${label} ${value} is also on ${others.length} other invoice${others.length === 1 ? '' : 's'}:\n${lines.join('\n')}`;
+      };
       // Progressive rendering: paint only the first invoiceVisibleCount rows.
       // The browser's content-visibility hint (applied to each <tr> below) also
       // skips render work for off-screen rows that ARE in the DOM.
@@ -15694,6 +15746,16 @@ export default function App() {
             exportFileName="Invoices"
             search={{ value: searchTerm, onChange: setSearchTerm, placeholder: 'Search invoices by Invoice #, BOL, Customer, PO, Product…' }}
             toolbarRight={<>
+            <button
+              type="button"
+              onClick={() => { setInvoiceDupOnly(v => !v); setInvoiceVisibleCount(INVOICE_PAGE_SIZE); }}
+              className={`flex items-center gap-1.5 px-3 py-2 border border-[#141414] text-[10px] font-bold uppercase transition-colors whitespace-nowrap ${invoiceDupOnly ? 'bg-amber-500 text-white hover:bg-amber-600' : 'bg-white hover:bg-[#F5F5F5]'}`}
+              title={invoiceDupOnly
+                ? 'Showing only invoices whose BOL or PO number is on another invoice — click to show all'
+                : 'Show only invoices whose BOL or PO number is on another invoice, grouped together (highlighted amber in the table)'}
+            >
+              <Copy size={12} /> Duplicates ({invoiceDuplicates.count.toLocaleString()})
+            </button>
             <div className="relative">
               <button
                 type="button"
@@ -15903,9 +15965,14 @@ export default function App() {
                         />
                       </td>
                           ),
-                          bolNumber: (
-                      <td className="p-4 text-xs font-bold border-r border-[#141414]/10">{i.bolNumber}</td>
-                          ),
+                          bolNumber: (() => {
+                            const g = invoiceDuplicates.bol.get(i.id);
+                            return (
+                      <td className={`p-4 text-xs font-bold border-r border-[#141414]/10 whitespace-nowrap ${g ? 'bg-amber-100 text-amber-900' : ''}`} title={g ? dupTitle('BOL', i.bolNumber, g, i) : undefined}>
+                        {i.bolNumber}{g && <span className="ml-1.5 px-1 py-px text-[9px] font-bold bg-amber-500 text-white">×{g.length}</span>}
+                      </td>
+                            );
+                          })(),
                           date: (
                       <td className="p-4 text-xs border-r border-[#141414]/10">{i.date}</td>
                           ),
@@ -15915,9 +15982,14 @@ export default function App() {
                           product: (
                       <td className={`p-4 text-xs border-r border-[#141414]/10 ${!productOk ? 'bg-red-50 text-red-700 font-bold' : ''}`} title={!productOk ? `No matching product in catalog: ${productTitle}` : ''}>{productDisplay}{!productOk && <span className="ml-1" title="No matching SKU">⚠️</span>}</td>
                           ),
-                          po: (
-                      <td className="p-4 text-xs border-r border-[#141414]/10">{i.po || invRes.po || '—'}</td>
-                          ),
+                          po: (() => {
+                            const g = invoiceDuplicates.po.get(i.id);
+                            return (
+                      <td className={`p-4 text-xs border-r border-[#141414]/10 ${g ? 'bg-amber-100 text-amber-900 font-bold' : ''}`} title={g ? dupTitle('PO', i.po || '', g, i) : undefined}>
+                        {i.po || invRes.po || '—'}{g && <span className="ml-1.5 px-1 py-px text-[9px] font-bold bg-amber-500 text-white whitespace-nowrap">×{g.length}</span>}
+                      </td>
+                            );
+                          })(),
                           qty: (
                       <td className={`p-4 text-xs border-r border-[#141414]/10 font-bold ${(i.qty || 0) > 150 ? 'bg-red-50 text-red-700' : ''}`} title={(i.qty || 0) > 150 ? 'Over 150 MT — likely a x1000 / unit-vs-MT glitch. Edit the invoice to correct the quantity.' : ''}>{fmtN((i.qty || 0), 2)}{(i.qty || 0) > 150 && <span className="ml-1" title="Implausible quantity">⚠️</span>}</td>
                           ),
