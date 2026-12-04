@@ -107,7 +107,7 @@ import {
   nextTempContractNumber,
 } from './utils/contractMatch';
 import { poKey, samePoNumber } from './utils/poNumber';
-import { bolKeyOf, buildMergedInvoice, invoiceSheetBol, nextUniqueBol, planDuplicateBolFix, type DuplicateBolGroup } from './utils/invoiceBol';
+import { bolKeyOf, buildMergedInvoice, invoiceSheetBol, invoicesShareLoad, nextUniqueBol, planDuplicateBolFix, type DuplicateBolGroup } from './utils/invoiceBol';
 import { sameLotCode, cleanLotCode, cleanLotCodeList, dedupeLotCodes, lotKey } from './utils/lotCode';
 const SalesForecastPage = lazy(() => import('./components/SalesForecastPage'));
 const HamiltonScheduleSyncModal = lazy(() => import('./components/HamiltonScheduleSyncModal'));
@@ -11922,11 +11922,13 @@ export default function App() {
   const [invoiceVisibleCount, setInvoiceVisibleCount] = useState(INVOICE_PAGE_SIZE);
   // Invoice table: show only invoices whose BOL or PO number is on another invoice.
   const [invoiceDupOnly, setInvoiceDupOnly] = useState(false);
-  /** Invoices that share a BOL number, and invoices that share a PO number
-   *  (compared by numeric value, as everywhere else), each keyed by invoice id →
-   *  every invoice in its group. The invoice table highlights them so a wrong BOL
-   *  or PO stands out. Split invoices legitimately share a BOL; the tooltip lists
-   *  the others (customer, PO, split) so they can be told apart. */
+  /** Invoices that share a BOL number, and invoices that are the same load on
+   *  one PO number (compared by numeric value, as everywhere else), each keyed by
+   *  invoice id → every invoice in its group. The invoice table highlights them
+   *  so a wrong BOL or PO stands out; the tooltip lists the others. A shared PO
+   *  alone is NOT a duplicate — customers reuse PO numbers (another customer's
+   *  PO, a blanket PO over several loads) — only invoices that also share the
+   *  BOL, the split number, or the date AND quantity (invoicesShareLoad). */
   const invoiceDuplicates = useMemo(() => {
     const group = (keyOf: (i: Invoice) => string): Map<string, Invoice[]> => {
       const byKey = new Map<string, Invoice[]>();
@@ -11941,7 +11943,29 @@ export default function App() {
       return byId;
     };
     const bol = group(i => (i.bolNumber || '').trim().toUpperCase());
-    const po = group(i => ((i.po || '').trim() ? poKey(i.po) : ''));
+    // PO: within each shared-PO set, link invoices that are the same load and
+    // keep the linked clusters (2+). Coincidental matches drop out.
+    const po = new Map<string, Invoice[]>();
+    const byPo = new Map<string, Invoice[]>();
+    for (const inv of invoices) {
+      const k = (inv.po || '').trim() ? poKey(inv.po) : '';
+      if (!k) continue;
+      const arr = byPo.get(k);
+      if (arr) arr.push(inv); else byPo.set(k, [inv]);
+    }
+    for (const arr of byPo.values()) {
+      if (arr.length < 2) continue;
+      const parent = arr.map((_, i) => i);
+      const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+      for (let a = 0; a < arr.length; a++) {
+        for (let b = a + 1; b < arr.length; b++) {
+          if (invoicesShareLoad(arr[a], arr[b])) parent[find(a)] = find(b);
+        }
+      }
+      const clusters = new Map<number, Invoice[]>();
+      arr.forEach((inv, i) => { const r = find(i); const c = clusters.get(r); if (c) c.push(inv); else clusters.set(r, [inv]); });
+      for (const c of clusters.values()) if (c.length > 1) for (const inv of c) po.set(inv.id, c);
+    }
     // Shared-BOL sets "Fix Duplicate BOLs" has to sort out.
     const bolSetCount = new Set(bol.values()).size;
     return { bol, po, count: new Set([...bol.keys(), ...po.keys()]).size, bolSetCount };
@@ -15908,8 +15932,8 @@ export default function App() {
               onClick={() => { setInvoiceDupOnly(v => !v); setInvoiceVisibleCount(INVOICE_PAGE_SIZE); }}
               className={`flex items-center gap-1.5 px-3 py-2 border border-[#141414] text-[10px] font-bold uppercase transition-colors whitespace-nowrap ${invoiceDupOnly ? 'bg-amber-500 text-white hover:bg-amber-600' : 'bg-white hover:bg-[#F5F5F5]'}`}
               title={invoiceDupOnly
-                ? 'Showing only invoices whose BOL or PO number is on another invoice — click to show all'
-                : 'Show only invoices whose BOL or PO number is on another invoice, grouped together (highlighted amber in the table)'}
+                ? 'Showing only invoices whose BOL is on another invoice, or whose PO is on another invoice for the same load (same BOL, split, or date + quantity) — click to show all'
+                : 'Show only invoices whose BOL is on another invoice, or whose PO is on another invoice for the same load (same BOL, split, or date + quantity), grouped together (highlighted amber). A PO number another customer or another load also uses is not a duplicate.'}
             >
               <Copy size={12} /> Duplicates ({invoiceDuplicates.count.toLocaleString()})
             </button>

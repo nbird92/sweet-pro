@@ -40,6 +40,21 @@ export const invoiceBolKeys = (inv: Pick<Invoice, 'bolNumber' | 'sourceBolNumber
   return src && src !== own ? [own, src].filter(Boolean) : (own ? [own] : []);
 };
 
+/** Do two invoices describe the SAME load? They share the BOL (their own or the
+ *  sheet's), the split number, or the same date AND quantity. Used to tell a
+ *  real duplicate PO from a coincidental one: customers reuse PO numbers
+ *  (another customer's PO, a blanket PO across loads), so a shared PO — even
+ *  with the same customer — is not a duplicate on its own. */
+export function invoicesShareLoad(a: Invoice, b: Invoice): boolean {
+  const kb = invoiceBolKeys(b);
+  if (invoiceBolKeys(a).some(k => kb.includes(k))) return true;
+  const sa = (a.splitNo || '').trim().toUpperCase();
+  if (sa && sa === (b.splitNo || '').trim().toUpperCase()) return true;
+  const da = (a.date || '').trim().slice(0, 10);
+  const qa = Math.round((Number(a.qty) || 0) * 100);
+  return !!da && da === (b.date || '').trim().slice(0, 10) && qa > 0 && qa === Math.round((Number(b.qty) || 0) * 100);
+}
+
 /** First "<base>-N" (N ≥ 2) not in `taken` (upper-cased keys). Reserves it in `taken`. */
 export function nextUniqueBol(base: string, taken: Set<string>): string {
   const b = (base || '').trim();
