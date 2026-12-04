@@ -22,6 +22,7 @@ import type { Order, OrderLineItem, Customer, SKU, QAProduct, Carrier, Invoice, 
 import { itasNamesOf } from './customerItas';
 import { parseCSV } from './googleSheetsSync';
 import { poKey } from './poNumber';
+import { bolKeyOf, invoiceBolKeys, invoiceSheetBol, nextUniqueBol } from './invoiceBol';
 import { cleanLotCode, lotKey } from './lotCode';
 import { shipmentIdentityKey } from './shipmentDedupe';
 
@@ -1541,8 +1542,9 @@ export function parsedRowsToOrdersConfigured(
 
   // BOLs / POs that have already been invoiced (excluding Cancelled / Credit) —
   // an invoiced BOL or PO can no longer be an order, so skip those rows.
+  // An invoice renamed to a unique "<BOL>-N" still answers to its sheet BOL here.
   const billedInvoices = existingInvoices.filter(i => i.status !== 'Cancelled' && i.status !== 'Credit');
-  const invoicedBols = new Set(billedInvoices.map(i => (i.bolNumber || '').trim().toUpperCase()).filter(Boolean));
+  const invoicedBols = new Set(billedInvoices.flatMap(invoiceBolKeys));
   const invoicedPos = new Set(billedInvoices.map(i => poKey(i.po)).filter(Boolean));
 
   // PO keys still carried by a LIVE (not cancelled) sheet row. A cancelled row
@@ -1562,9 +1564,9 @@ export function parsedRowsToOrdersConfigured(
   };
   const invoicePosByBol = new Map<string, string[]>();
   for (const i of billedInvoices) {
-    const b = (i.bolNumber || '').trim().toUpperCase();
-    if (!b) continue;
-    const arr = invoicePosByBol.get(b); if (arr) arr.push(i.po || ''); else invoicePosByBol.set(b, [i.po || '']);
+    for (const b of invoiceBolKeys(i)) {
+      const arr = invoicePosByBol.get(b); if (arr) arr.push(i.po || ''); else invoicePosByBol.set(b, [i.po || '']);
+    }
   }
   const isOrderBilled = (o: Order): boolean => {
     const op = poKey(o.po);
@@ -2046,6 +2048,9 @@ export interface InvoiceSyncResult {
   poMismatches?: InvoicePoMismatch[];
   /** Existing invoices the sheet doesn't list though it bills their BOL (not deleted unless picked). */
   notInSheet?: InvoiceNotInSheet[];
+  /** New invoices whose sheet BOL another invoice already holds — imported with a
+   *  unique "<BOL>-N" (the sheet's kept in sourceBolNumber). */
+  bolRenames?: Array<{ invoiceNumber: string; sheetBol: string; newBol: string }>;
   skipped: Array<{ tab: string; bolNumber: string; invoiceNumber: string; reason: string }>;
   errors: Array<{ tab: string; rowIdx: number; message: string }>;
 }
@@ -2063,8 +2068,13 @@ export function parsedRowsToInvoicesConfigured(
   const tabByName = new Map<string, ConfiguredTab>();
   for (const t of configured) tabByName.set(t.tabName, t);
 
-  const result: InvoiceSyncResult = { newInvoices: [], updatedInvoices: [], productCorrections: [], qtyOverwrites: [], poMismatches: [], notInSheet: [], skipped: [], errors: [] };
+  const result: InvoiceSyncResult = { newInvoices: [], updatedInvoices: [], productCorrections: [], qtyOverwrites: [], poMismatches: [], notInSheet: [], bolRenames: [], skipped: [], errors: [] };
   const poMismatchIds = new Set<string>();
+  // Unique BOLs: a NEW invoice whose sheet BOL is already on an invoice (in the
+  // app, or imported earlier in this run) gets "<BOL>-N". `suffixTaken` also
+  // holds order BOLs so a suffix never lands on any existing BOL.
+  const invoiceBolsHeld = new Set<string>(existingInvoices.map(i => bolKeyOf(i.bolNumber)).filter(Boolean));
+  const suffixTaken = new Set<string>([...invoiceBolsHeld, ...existingOrders.map(o => bolKeyOf(o.bolNumber)).filter(Boolean)]);
 
   // Does a set of line items describe the SAME product as the sheet row? Lines
   // inherited from the order on the same BOL used to win unconditionally, so a
@@ -2112,10 +2122,11 @@ export function parsedRowsToInvoicesConfigured(
     return have.some(h => h.includes(want) || want.includes(h));
   };
 
-  // Invoice NUMBER is the unique key — BOL numbers are intentionally shared
-  // across multiple invoices (and orders), so we do NOT dedup on BOL. A row
-  // whose invoice number matches an existing invoice backfills its blank fields;
-  // otherwise it's a new invoice (even when the BOL is already in use).
+  // Invoice NUMBER is the unique key — the sheets reuse BOL numbers across
+  // invoices, so we do NOT dedup on BOL. A row whose invoice number matches an
+  // existing invoice backfills its blank fields (its BOL is never overwritten,
+  // so a unique "<BOL>-N" the app gave it stays); otherwise it's a new invoice,
+  // and one whose BOL is already in use is imported with the next "<BOL>-N".
   const existingInvoiceByNumber = new Map<string, Invoice>();
   for (const i of existingInvoices) {
     const n = (i.invoiceNumber || '').trim().toUpperCase();
@@ -2130,10 +2141,12 @@ export function parsedRowsToInvoicesConfigured(
   // A BOL|numeric-PO may carry several number-less split invoices, so keep a LIST
   // and let each numbered row consume the first not-yet-updated one (below) — so
   // split 1's SI number lands on split 1 and split 2's on split 2.
+  // BOL-keyed lookups use the SHEET's BOL (invoiceSheetBol), so an invoice the
+  // app gave a unique "<BOL>-N" still matches its sheet rows exactly as before.
   const existingInvoiceByBolPo = new Map<string, Invoice[]>();
   for (const i of existingInvoices) {
     if ((i.invoiceNumber || '').trim()) continue;
-    const bolU = (i.bolNumber || '').trim().toUpperCase();
+    const bolU = bolKeyOf(invoiceSheetBol(i));
     const pk = poKey(i.po);
     if (!bolU || !pk) continue;
     const key = `${bolU}|${pk}`;
@@ -2145,7 +2158,7 @@ export function parsedRowsToInvoicesConfigured(
   // number still carry PAPS / customs entry / lot / trailer / dates for the load.
   const existingInvoicesByBol = new Map<string, Invoice[]>();
   for (const i of existingInvoices) {
-    const b = (i.bolNumber || '').trim().toUpperCase();
+    const b = bolKeyOf(invoiceSheetBol(i));
     if (!b) continue;
     const arr = existingInvoicesByBol.get(b); if (arr) arr.push(i); else existingInvoicesByBol.set(b, [i]);
   }
@@ -2410,10 +2423,22 @@ export function parsedRowsToInvoicesConfigured(
         continue;
       }
 
+      // Unique BOL: another invoice already holds this sheet BOL → "<BOL>-N".
+      const sheetBol = r.bolNumber.trim();
+      let bolNumber = sheetBol;
+      if (invoiceBolsHeld.has(bolU)) {
+        bolNumber = nextUniqueBol(sheetBol, suffixTaken);
+        result.bolRenames!.push({ invoiceNumber: r.invoiceNumber, sheetBol, newBol: bolNumber });
+      }
+      invoiceBolsHeld.add(bolU);
+      invoiceBolsHeld.add(bolKeyOf(bolNumber));
+      suffixTaken.add(bolKeyOf(bolNumber));
+
       const newInvoice: Invoice = {
         id: `INV-IMPORT-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
         invoiceNumber: r.invoiceNumber,
-        bolNumber: r.bolNumber,
+        bolNumber,
+        ...(bolNumber !== sheetBol ? { sourceBolNumber: sheetBol } : {}),
         customer: customerCanonical,
         product: productRefs.productDisplayName || productRefs.productName,
         po: r.poNumber,
@@ -2466,7 +2491,7 @@ export function parsedRowsToInvoicesConfigured(
   for (const inv of existingInvoices) {
     const n = (inv.invoiceNumber || '').trim().toUpperCase();
     if (!n || sheetNumbers.has(n)) continue;
-    const onBol = sheetNumbersByBol.get((inv.bolNumber || '').trim().toUpperCase());
+    const onBol = sheetNumbersByBol.get(bolKeyOf(invoiceSheetBol(inv)));
     if (!onBol || !onBol.size) continue;
     const sheetInvoiceNumbers = [...onBol];
     result.notInSheet!.push({

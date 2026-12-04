@@ -610,6 +610,11 @@ export interface Invoice {
   id: string;
   invoiceNumber?: string;
   bolNumber: string;
+  /** The BOL the import sheet records for this invoice, set when the app gave the
+   *  invoice a unique BOL (bolNumber = "<sheet BOL>-2", "-3", …) because another
+   *  invoice already holds the sheet's. Syncs match on this one, so the unique
+   *  BOL is never reverted and links behave as before. See utils/invoiceBol.ts. */
+  sourceBolNumber?: string;
   customer: string;
   product: string;
   po: string;

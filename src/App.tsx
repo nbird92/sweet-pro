@@ -105,6 +105,7 @@ import {
   nextTempContractNumber,
 } from './utils/contractMatch';
 import { poKey, samePoNumber } from './utils/poNumber';
+import { bolKeyOf, invoiceSheetBol, nextUniqueBol, planDuplicateBolFix, type DuplicateBolGroup } from './utils/invoiceBol';
 import { sameLotCode, cleanLotCode, cleanLotCodeList, dedupeLotCodes, lotKey } from './utils/lotCode';
 const SalesForecastPage = lazy(() => import('./components/SalesForecastPage'));
 const HamiltonScheduleSyncModal = lazy(() => import('./components/HamiltonScheduleSyncModal'));
@@ -7087,7 +7088,8 @@ export default function App() {
    *  order lines rescaled to it. Non-destructive: only fills gaps. */
   const resolveShipmentDocSources = (shipment: Shipment, orderOverride?: Order): { shipment: Shipment; order?: Order; shipFromLoc?: Location } => {
     const bolKey = (shipment.bol || '').trim().toUpperCase();
-    const bolInvoices = bolKey ? invoices.filter(i => (i.bolNumber || '').trim().toUpperCase() === bolKey) : [];
+    // By the sheet's BOL: invoices renamed to a unique "<BOL>-N" are still this load's.
+    const bolInvoices = bolKey ? invoices.filter(i => bolKeyOf(invoiceSheetBol(i)) === bolKey) : [];
     const inv = bolInvoices[0];
     let order = orderOverride
       || (bolKey ? orders.find(o => (o.bolNumber || '').trim().toUpperCase() === bolKey) : undefined)
@@ -7100,7 +7102,7 @@ export default function App() {
     // Lot codes: seed from the invoice when the shipment carries none.
     const hasLots = (ship.lotNumbers && ship.lotNumbers.length > 0) || !!ship.lotNumber;
     if (!hasLots && inv) {
-      const lots = ((inv.lotCode || '').trim() || lotCodeFromShipment({ shipmentId: inv.shipmentId, bol: inv.bolNumber }))
+      const lots = ((inv.lotCode || '').trim() || lotCodeFromShipment({ shipmentId: inv.shipmentId, bol: invoiceSheetBol(inv) }))
         .split(/[,;]+/).map(x => x.trim()).filter(Boolean);
       if (lots.length) ship = { ...ship, lotNumbers: lots };
     }
@@ -7460,7 +7462,7 @@ export default function App() {
     // so EXISTING invoices whose lotCode field hasn't been backfilled yet still
     // resolve their lot codes.
     const hasLots = (realOrStub.lotNumbers && realOrStub.lotNumbers.length > 0) || !!realOrStub.lotNumber;
-    const invLotStr = (inv.lotCode || '').trim() || lotCodeFromShipment({ shipmentId: inv.shipmentId, bol: inv.bolNumber });
+    const invLotStr = (inv.lotCode || '').trim() || lotCodeFromShipment({ shipmentId: inv.shipmentId, bol: invoiceSheetBol(inv) });
     // Split on comma/semicolon only — matches the canonical sibling split sites
     // (App.tsx:3157 etc.) and the ', ' join that produces inv.lotCode. A "/" is
     // never a separator here, so keeping it out avoids mangling any lot number
@@ -11438,10 +11440,12 @@ export default function App() {
     // per incoming numbered row, so SI-A adopts onto the first split and SI-B onto
     // the second — never collapsing them (which stamped a wrong number on one and
     // duplicated the other).
+    // Keyed by the SHEET's BOL on both sides — a unique "<BOL>-N" the app gave
+    // either invoice must not hide the match.
     const numberlessIdsByBolPo = new Map<string, string[]>();
     afterUpdates.forEach(inv => {
       if ((inv.invoiceNumber || '').trim()) return;
-      const bol = (inv.bolNumber || '').trim().toUpperCase();
+      const bol = bolKeyOf(invoiceSheetBol(inv));
       const p = poKey(inv.po);
       if (!bol || !p) return;
       const key = `${bol}|${p}`;
@@ -11460,7 +11464,7 @@ export default function App() {
     for (const inv of preview.newInvoices) {
       const num = (inv.invoiceNumber || '').trim().toUpperCase();
       if (num) {
-        const bp = `${(inv.bolNumber || '').trim().toUpperCase()}|${poKey(inv.po)}`;
+        const bp = `${bolKeyOf(invoiceSheetBol(inv))}|${poKey(inv.po)}`;
         const cands = numberlessIdsByBolPo.get(bp) || [];
         const freeId = cands.find(id => !consumed.has(id));
         if (freeId) { adoptNumber.set(freeId, num); consumed.add(freeId); continue; }
@@ -11469,6 +11473,28 @@ export default function App() {
       if (k && seen.has(k)) continue; // duplicate — skip
       if (k) seen.add(k);
       freshNew.push(inv);
+    }
+    // Unique BOLs, re-checked against the LIVE list: the importer gave a new
+    // invoice "<BOL>-N" when its BOL was already on an invoice in its snapshot,
+    // but an invoice that arrived since the preview can hold it now. Same rule:
+    // the next free "<sheet BOL>-N", the sheet's kept in sourceBolNumber.
+    {
+      const held = new Set(afterUpdates.map(i => bolKeyOf(i.bolNumber)).filter(Boolean));
+      const suffixTaken = new Set([...held, ...ordersRef.current.map(o => bolKeyOf(o.bolNumber)).filter(Boolean)]);
+      for (let i = 0; i < freshNew.length; i++) {
+        const inv = freshNew[i];
+        const b = bolKeyOf(inv.bolNumber);
+        if (!b) continue;
+        if (held.has(b)) {
+          const sheetBol = invoiceSheetBol(inv);
+          const nb = nextUniqueBol(sheetBol, suffixTaken);
+          freshNew[i] = { ...inv, bolNumber: nb, sourceBolNumber: sheetBol };
+          held.add(bolKeyOf(nb));
+        } else {
+          held.add(b);
+          suffixTaken.add(b);
+        }
+      }
     }
     if (adoptNumber.size) {
       afterUpdates = afterUpdates.map(inv => {
@@ -11803,7 +11829,7 @@ export default function App() {
           existingInvoices: curInvoices, existingOrders: curOrders, customers, skus, qaProducts, carriers,
         });
         curInvoices = applyInvoiceSyncResult(r, curInvoices);
-        notes.push(`Invoices — ${r.newInvoices.length} new, ${r.updatedInvoices.length} updated${(r.productCorrections || []).length ? `, ${(r.productCorrections || []).length} product corrections` : ''}${(r.poMismatches || []).length ? `, ${(r.poMismatches || []).length} with a PO that differs from the sheet (not changed — review in Sync Invoices)` : ''}${(r.notInSheet || []).length ? `, ${(r.notInSheet || []).length} not in the sheet though it bills their BOL (not deleted — review in Sync Invoices)` : ''}, ${r.skipped.length} skipped${r.errors.length ? `, ${r.errors.length} errors` : ''}${invoicesDefault ? ' (built-in default mapping — no saved preset)' : ''}`);
+        notes.push(`Invoices — ${r.newInvoices.length} new${(r.bolRenames || []).length ? ` (${(r.bolRenames || []).length} given a unique BOL — the sheet's was already on another invoice)` : ''}, ${r.updatedInvoices.length} updated${(r.productCorrections || []).length ? `, ${(r.productCorrections || []).length} product corrections` : ''}${(r.poMismatches || []).length ? `, ${(r.poMismatches || []).length} with a PO that differs from the sheet (not changed — review in Sync Invoices)` : ''}${(r.notInSheet || []).length ? `, ${(r.notInSheet || []).length} not in the sheet though it bills their BOL (not deleted — review in Sync Invoices)` : ''}, ${r.skipped.length} skipped${r.errors.length ? `, ${r.errors.length} errors` : ''}${invoicesDefault ? ' (built-in default mapping — no saved preset)' : ''}`);
       } catch (e: any) {
         notes.push(`Invoices — failed: ${e?.message || String(e)}`);
       }
@@ -11907,8 +11933,62 @@ export default function App() {
     };
     const bol = group(i => (i.bolNumber || '').trim().toUpperCase());
     const po = group(i => ((i.po || '').trim() ? poKey(i.po) : ''));
-    return { bol, po, count: new Set([...bol.keys(), ...po.keys()]).size };
+    // Invoices "Fix Duplicate BOLs" would rename: every member of a shared-BOL
+    // set but the one that keeps it.
+    const bolRenameCount = bol.size - new Set(bol.values()).size;
+    return { bol, po, count: new Set([...bol.keys(), ...po.keys()]).size, bolRenameCount };
   }, [invoices]);
+
+  // ── Fix Duplicate BOLs ────────────────────────────────────────────────────
+  // BOLs are assigned internally, so the sheets reuse them across invoices.
+  // Invoice + PO numbers can't change; the BOL can. Each shared-BOL set keeps
+  // the BOL on one invoice and gives the others "<BOL>-2", "-3", … with the
+  // sheet's BOL kept in sourceBolNumber, which every sync matches on, so the
+  // unique BOLs are never reverted (see utils/invoiceBol.ts). Preview first —
+  // the user can pick which invoice keeps the BOL and untick any row.
+  const [bolFixOpen, setBolFixOpen] = useState(false);
+  const [bolFixKeepers, setBolFixKeepers] = useState<Record<string, string>>({});
+  const [bolFixSkip, setBolFixSkip] = useState<Set<string>>(() => new Set());
+  const bolFixPlan = useMemo<DuplicateBolGroup[]>(() => {
+    if (!bolFixOpen) return [];
+    const holders = [
+      ...orders.map(o => ({ bol: o.bolNumber, po: o.po, customer: o.customer })),
+      ...hamiltonShipments.map(s => ({ bol: s.bol, po: s.po, customer: s.customer })),
+      ...vancouverShipments.map(s => ({ bol: s.bol, po: s.po, customer: s.customer })),
+    ];
+    return planDuplicateBolFix(invoices, holders, holders.map(h => h.bol || ''), bolFixKeepers);
+  }, [bolFixOpen, invoices, orders, hamiltonShipments, vancouverShipments, bolFixKeepers]);
+  const openBolFix = () => { setBolFixKeepers({}); setBolFixSkip(new Set()); setBolFixOpen(true); };
+  const applyBolFix = () => {
+    const changes = bolFixPlan.flatMap(g => g.rows
+      .filter(r => r.newBol && !bolFixSkip.has(r.invoice.id))
+      .map(r => ({ id: r.invoice.id, invoiceNumber: r.invoice.invoiceNumber || r.invoice.id, from: (r.invoice.bolNumber || '').trim(), to: r.newBol as string })));
+    if (!changes.length) return;
+    const sample = changes.slice(0, 8).map(c => `• ${c.invoiceNumber}: ${c.from} → ${c.to}`).join('\n');
+    if (!window.confirm(
+      `Give ${changes.length.toLocaleString()} invoice${changes.length === 1 ? '' : 's'} a unique BOL?\n\n${sample}${changes.length > 8 ? `\n• … and ${changes.length - 8} more` : ''}\n\n`
+      + `Each keeps the sheet's BOL as "Sheet BOL", so syncs keep matching it and never change the new BOL back. Invoice and PO numbers are not touched.`,
+    )) return;
+    const byId = new Map<string, { from: string; to: string }>(changes.map(c => [c.id, { from: c.from, to: c.to }]));
+    // Only while the live invoice still holds the BOL the preview showed — an
+    // edit or sync that landed since is never overwritten.
+    const renamed: Invoice[] = [];
+    for (const inv of invoicesRef.current) {
+      const c = byId.get(inv.id);
+      if (!c || (inv.bolNumber || '').trim() !== c.from) continue;
+      renamed.push({ ...inv, bolNumber: c.to, sourceBolNumber: (inv.sourceBolNumber || '').trim() || c.from });
+    }
+    if (!renamed.length) { setBolFixOpen(false); return; }
+    const renamedById = new Map(renamed.map(r => [r.id, r] as const));
+    setInvoices(prev => prev.map(inv => {
+      const r = renamedById.get(inv.id);
+      return r && (inv.bolNumber || '').trim() === byId.get(inv.id)!.from ? r : inv;
+    }));
+    saveNow(COLLECTIONS.invoices, renamed);
+    console.log(`%c[invoices] gave ${renamed.length} invoice(s) a unique BOL: ${renamed.slice(0, 20).map(r => `${r.invoiceNumber || r.id} ${r.sourceBolNumber}→${r.bolNumber}`).join(', ')}`, 'color:#0a7');
+    setBolFixOpen(false);
+    setSuccessBox(`Gave ${renamed.length.toLocaleString()} invoice${renamed.length === 1 ? '' : 's'} a unique BOL.${renamed.length < changes.length ? ` ${changes.length - renamed.length} skipped — their BOL changed since the preview.` : ''}`);
+  };
   const ORDER_PAGE_SIZE = 200;
   const [orderVisibleCount, setOrderVisibleCount] = useState(ORDER_PAGE_SIZE);
   const CONTRACT_PAGE_SIZE = 200;
@@ -15758,6 +15838,7 @@ export default function App() {
         columns: [
           { header: 'Invoice No.', key: 'invoiceNumber' },
           { header: 'BOL No.', key: 'bolNumber' },
+          { header: 'Sheet BOL', key: 'sourceBolNumber' },
           { header: 'Customer', key: 'customer' },
           { header: 'Product', key: 'product' },
           { header: 'Contract #', key: 'contractNumber' },
@@ -15774,7 +15855,7 @@ export default function App() {
           { header: 'Shipping Terms', key: 'shippingTerms' },
           { header: 'Location', key: 'location' },
         ],
-        rows: invoices.map(inv => ({ ...inv, product: productToShortform(inv.product), lotCode: inv.lotCode || lotCodeFromShipment({ shipmentId: inv.shipmentId, bol: inv.bolNumber }) })) as any[],
+        rows: invoices.map(inv => ({ ...inv, product: productToShortform(inv.product), lotCode: inv.lotCode || lotCodeFromShipment({ shipmentId: inv.shipmentId, bol: invoiceSheetBol(inv) }) })) as any[],
       }];
       return (
         <PageShell
@@ -15795,6 +15876,16 @@ export default function App() {
             >
               <Copy size={12} /> Duplicates ({invoiceDuplicates.count.toLocaleString()})
             </button>
+            {invoiceDuplicates.bolRenameCount > 0 && (
+              <button
+                type="button"
+                onClick={openBolFix}
+                className="flex items-center gap-1.5 px-3 py-2 bg-white border border-[#141414] text-[10px] font-bold uppercase hover:bg-[#F5F5F5] transition-colors whitespace-nowrap"
+                title={'Give every invoice that shares a BOL a unique one: one invoice keeps the BOL, the others get "<BOL>-2", "-3", … The sheet\'s BOL is kept on each, so syncs never change it back. Shows a preview first.'}
+              >
+                <Sparkles size={12} /> Fix Duplicate BOLs ({invoiceDuplicates.bolRenameCount.toLocaleString()})
+              </button>
+            )}
             <div className="relative">
               <button
                 type="button"
@@ -15940,7 +16031,7 @@ export default function App() {
                     return '';
                   })();
                   // Get line items: from invoice directly, or look up linked order by BOL (memoised)
-                  const linkedOrder = i.bolNumber ? ordersByBol.get(i.bolNumber) : undefined;
+                  const linkedOrder = invoiceSheetBol(i) ? ordersByBol.get(invoiceSheetBol(i)) : undefined;
                   // Invoice values must come ONLY from the invoice's own line items —
                   // never the linked order's quantity. (Non-quantity metadata like
                   // location / contract # / terms may still fall back to the order.)
@@ -15968,7 +16059,7 @@ export default function App() {
                     : (rowResolved.derivedPricePerMt || 0);
                   // Unified resolver: fill blank display cells (customer, PO, lot
                   // code) from the same BOL/PO's order/shipment/lot-code record.
-                  const invRes = resolveRecord({ bol: i.bolNumber, po: i.po });
+                  const invRes = resolveRecord({ bol: invoiceSheetBol(i), po: i.po });
                   return (
                   <React.Fragment key={i.id}>
                     {/* content-visibility lets the browser skip render work for rows that aren't on screen.
@@ -16006,9 +16097,13 @@ export default function App() {
                           ),
                           bolNumber: (() => {
                             const g = invoiceDuplicates.bol.get(i.id);
+                            const sheetBol = (i.sourceBolNumber || '').trim();
+                            const renamed = !!sheetBol && sheetBol.toUpperCase() !== (i.bolNumber || '').trim().toUpperCase();
+                            const renamedNote = renamed ? `Unique BOL given by Sweet Pro — the sheet records ${sheetBol}, which another invoice keeps. Syncs match on ${sheetBol} and leave this BOL as it is.` : '';
                             return (
-                      <td className={`p-4 text-xs font-bold border-r border-[#141414]/10 whitespace-nowrap ${g ? 'bg-amber-100 text-amber-900' : ''}`} title={g ? dupTitle('BOL', i.bolNumber, g, i) : undefined}>
+                      <td className={`p-4 text-xs font-bold border-r border-[#141414]/10 whitespace-nowrap ${g ? 'bg-amber-100 text-amber-900' : ''}`} title={g ? dupTitle('BOL', i.bolNumber, g, i) + (renamedNote ? `\n\n${renamedNote}` : '') : (renamedNote || undefined)}>
                         {i.bolNumber}{g && <span className="ml-1.5 px-1 py-px text-[9px] font-bold bg-amber-500 text-white">×{g.length}</span>}
+                        {renamed && <div className="text-[9px] font-normal opacity-60 font-mono">sheet {sheetBol}</div>}
                       </td>
                             );
                           })(),
@@ -16090,7 +16185,7 @@ export default function App() {
                         <input
                           type="text"
                           key={i.lotCode || ''}
-                          defaultValue={i.lotCode || lotCodeFromShipment({ shipmentId: i.shipmentId, bol: i.bolNumber }) || invRes.lotCode}
+                          defaultValue={i.lotCode || lotCodeFromShipment({ shipmentId: i.shipmentId, bol: invoiceSheetBol(i) }) || invRes.lotCode}
                           onBlur={(e) => {
                             const v = e.target.value;
                             if (v !== (i.lotCode || '')) {
@@ -21657,9 +21752,12 @@ export default function App() {
                       <div className="divide-y divide-[#141414]/10">
                         <Group title="References">
                           <Field label="BOL Number" value={inv.bolNumber} mono />
+                          {(inv.sourceBolNumber || '').trim() && inv.sourceBolNumber !== inv.bolNumber && (
+                            <Field label="Sheet BOL" value={inv.sourceBolNumber} mono />
+                          )}
                           <Field label="Split No." value={inv.splitNo || order?.splitNumber} mono />
                           <Field label="PO Number" value={inv.po} />
-                          <Field label="Lot Code" value={inv.lotCode || lotCodeFromShipment({ shipmentId: inv.shipmentId, bol: inv.bolNumber })} mono />
+                          <Field label="Lot Code" value={inv.lotCode || lotCodeFromShipment({ shipmentId: inv.shipmentId, bol: invoiceSheetBol(inv) })} mono />
                         </Group>
                         <Group title="Dates">
                           <Field label="Invoice Date" value={inv.date} />
@@ -24626,6 +24724,128 @@ export default function App() {
           );
         })()}
 
+        {/* Fix Duplicate BOLs — preview / confirm */}
+        {bolFixOpen && (() => {
+          const renameRows = bolFixPlan.flatMap(g => g.rows.filter(r => r.newBol));
+          const ticked = renameRows.filter(r => !bolFixSkip.has(r.invoice.id)).length;
+          return (
+            <div className="fixed inset-0 z-[500] flex items-center-safe justify-center p-6 bg-[#141414]/80 backdrop-blur-md overflow-y-auto" onClick={() => setBolFixOpen(false)}>
+              <motion.div
+                initial={{ scale: 0.9, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                onClick={(e: React.MouseEvent) => e.stopPropagation()}
+                className="bg-white border border-[#141414] shadow-[24px_24px_0px_0px_rgba(20,20,20,1)] max-w-6xl w-full overflow-hidden my-8"
+              >
+                <div className="bg-[#141414] text-[#E4E3E0] p-4 flex justify-between items-center">
+                  <h3 className="text-xs font-bold uppercase tracking-widest flex items-center gap-2"><Sparkles size={14} /> Fix Duplicate BOLs</h3>
+                  <button onClick={() => setBolFixOpen(false)} className="hover:opacity-70"><X size={16} /></button>
+                </div>
+                <div className="p-6 space-y-4 max-h-[75vh] overflow-y-auto">
+                  <div className="text-xs space-y-1.5">
+                    <p><b>{bolFixPlan.length.toLocaleString()}</b> BOL{bolFixPlan.length === 1 ? ' is' : 's are'} on more than one invoice. One invoice in each set keeps the BOL; the others get a unique <span className="font-mono">BOL-2</span>, <span className="font-mono">-3</span>, … Invoice and PO numbers are not changed.</p>
+                    <p className="opacity-70">The sheet's BOL stays on each renamed invoice as "Sheet BOL". Syncs match on it, so they keep updating these invoices and never change the new BOL back. New invoices a sync imports onto a BOL that's already used get a unique one the same way.</p>
+                    <p className="opacity-70">Which invoice keeps the BOL: the one whose PO (else customer) matches the order or scheduled shipment on that BOL, else the one billed first. Pick another with the <b>Keeps</b> button, or untick a row to leave it as it is.</p>
+                  </div>
+                  {bolFixPlan.length === 0 ? (
+                    <div className="text-xs italic opacity-60">No invoices share a BOL.</div>
+                  ) : (
+                    <div className="border border-[#141414]/10">
+                      <table className="w-full text-xs">
+                        <thead className="bg-[#F5F5F5] border-b border-[#141414]/10 sticky top-0 z-10">
+                          <tr>
+                            <th className="p-2 text-left font-bold w-14">Keeps</th>
+                            <th className="p-2 text-left font-bold w-8">
+                              <input
+                                type="checkbox"
+                                checked={ticked === renameRows.length && renameRows.length > 0}
+                                onChange={(e) => setBolFixSkip(e.target.checked ? new Set() : new Set(renameRows.map(r => r.invoice.id)))}
+                                title="Tick / untick every rename"
+                              />
+                            </th>
+                            <th className="p-2 text-left font-bold">Invoice #</th>
+                            <th className="p-2 text-left font-bold">Customer</th>
+                            <th className="p-2 text-left font-bold">Date</th>
+                            <th className="p-2 text-left font-bold">PO</th>
+                            <th className="p-2 text-right font-bold">Qty (MT)</th>
+                            <th className="p-2 text-left font-bold">Status</th>
+                            <th className="p-2 text-left font-bold">BOL</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {bolFixPlan.map(g => (
+                            <React.Fragment key={g.bol}>
+                              <tr className="bg-amber-50 border-t border-[#141414]/20">
+                                <td colSpan={9} className="p-2 text-[10px] uppercase font-bold tracking-wide">
+                                  BOL <span className="font-mono">{g.bol}</span> · {g.rows.length} invoices <span className="normal-case font-normal opacity-60">— kept by {g.rows[0].invoice.invoiceNumber || 'the first'} ({g.keeperReason})</span>
+                                </td>
+                              </tr>
+                              {g.rows.map(r => {
+                                const inv = r.invoice;
+                                const isKeeper = !r.newBol;
+                                const skip = bolFixSkip.has(inv.id);
+                                return (
+                                  <tr key={inv.id} className={`border-b border-[#141414]/5 ${isKeeper ? 'bg-emerald-50/40' : skip ? 'opacity-50' : ''}`}>
+                                    <td className="p-2">
+                                      {isKeeper ? (
+                                        <span className="text-[9px] font-bold uppercase text-emerald-700">Keeps</span>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setBolFixKeepers(prev => ({ ...prev, [bolKeyOf(g.bol)]: inv.id }));
+                                            setBolFixSkip(prev => { if (!prev.has(inv.id)) return prev; const n = new Set(prev); n.delete(inv.id); return n; });
+                                          }}
+                                          className="px-1.5 py-0.5 border border-[#141414]/40 text-[9px] font-bold uppercase hover:bg-[#F5F5F5]"
+                                          title={`Let ${inv.invoiceNumber || 'this invoice'} keep BOL ${g.bol} instead`}
+                                        >Keeps</button>
+                                      )}
+                                    </td>
+                                    <td className="p-2">
+                                      {!isKeeper && (
+                                        <input
+                                          type="checkbox"
+                                          checked={!skip}
+                                          onChange={() => setBolFixSkip(prev => { const n = new Set(prev); if (n.has(inv.id)) n.delete(inv.id); else n.add(inv.id); return n; })}
+                                          title={skip ? 'Not renamed — tick to give it the unique BOL' : 'Untick to leave this invoice\'s BOL as it is'}
+                                        />
+                                      )}
+                                    </td>
+                                    <td className="p-2 font-mono font-bold">{inv.invoiceNumber || '—'}</td>
+                                    <td className="p-2">{inv.customer || '—'}</td>
+                                    <td className="p-2 whitespace-nowrap">{inv.date || '—'}</td>
+                                    <td className="p-2 font-mono">{inv.po || '—'}</td>
+                                    <td className="p-2 text-right font-mono">{fmtN(inv.qty || 0, 2)}</td>
+                                    <td className="p-2">{inv.status || '—'}</td>
+                                    <td className="p-2 font-mono whitespace-nowrap">
+                                      {isKeeper || skip
+                                        ? <span>{inv.bolNumber}</span>
+                                        : <><span className="opacity-50 line-through">{inv.bolNumber}</span> → <span className="font-bold text-emerald-800">{r.newBol}</span></>}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </React.Fragment>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+                <div className="bg-[#F5F5F5] border-t border-[#141414] px-6 py-4 flex items-center justify-between">
+                  <button onClick={() => setBolFixOpen(false)} className="px-4 py-2 border border-[#141414] text-[11px] font-bold uppercase hover:bg-white">Cancel</button>
+                  <button
+                    disabled={ticked === 0}
+                    onClick={applyBolFix}
+                    className="px-4 py-2 bg-[#141414] text-[#E4E3E0] text-[11px] font-bold uppercase hover:opacity-80 disabled:opacity-40"
+                  >
+                    Give {ticked.toLocaleString()} Invoice{ticked === 1 ? '' : 's'} a Unique BOL
+                  </button>
+                </div>
+              </motion.div>
+            </div>
+          );
+        })()}
+
         {/* Invoice Sheet Sync — Preview / Confirm modal */}
         {invoiceSyncPreview && (
           <div className="fixed inset-0 z-[500] flex items-center-safe justify-center p-6 bg-[#141414]/80 backdrop-blur-md overflow-y-auto">
@@ -24664,6 +24884,11 @@ export default function App() {
                 {invoiceSyncPreview.newInvoices.length > 0 && (
                   <div>
                     <h4 className="text-[10px] uppercase font-bold mb-2 opacity-70">New Invoices ({invoiceSyncPreview.newInvoices.length})</h4>
+                    {(invoiceSyncPreview.bolRenames || []).length > 0 && (
+                      <p className="text-[11px] mb-2 opacity-70">
+                        {(invoiceSyncPreview.bolRenames || []).length} of these get a unique BOL (<span className="font-mono">BOL-2</span>, <span className="font-mono">-3</span>, …) because the sheet's BOL is already on another invoice. The sheet's BOL is kept as "Sheet BOL".
+                      </p>
+                    )}
                     <div className="border border-[#141414]/10 overflow-hidden max-h-72 overflow-y-auto">
                       <table className="w-full text-xs">
                         <thead className="bg-[#F5F5F5] border-b border-[#141414]/10 sticky top-0">
@@ -24683,7 +24908,12 @@ export default function App() {
                           {invoiceSyncPreview.newInvoices.map(inv => (
                             <tr key={inv.id} className="border-b border-[#141414]/5 hover:bg-emerald-50/50">
                               <td className="p-2 font-mono font-bold">{inv.invoiceNumber}</td>
-                              <td className="p-2 font-mono">{inv.bolNumber}</td>
+                              <td className="p-2 font-mono whitespace-nowrap">
+                                {inv.bolNumber}
+                                {inv.sourceBolNumber && inv.sourceBolNumber !== inv.bolNumber && (
+                                  <div className="text-[9px] opacity-60" title={`The sheet's BOL ${inv.sourceBolNumber} is already on another invoice`}>sheet {inv.sourceBolNumber}</div>
+                                )}
+                              </td>
                               <td className="p-2">{inv.customer}</td>
                               <td className="p-2">{inv.product}</td>
                               <td className="p-2 font-mono">{inv.po || '—'}</td>

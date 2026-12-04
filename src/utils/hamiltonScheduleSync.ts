@@ -22,6 +22,7 @@
 import type { Customer, SKU, QAProduct, Carrier, Shipment, Invoice } from '../types';
 import { resolveCustomer, resolveCarrier, resolveProduct, stripUndefined } from './googleOrderSheetSync';
 import { shipmentBolKey, shipmentIdentityKey, daysBetween } from './shipmentDedupe';
+import { invoiceSheetBol } from './invoiceBol';
 
 export const HAMILTON_SCHEDULE_SHEET_ID = '1pu359fHqjTzG8r8iBUv8zuroyOEZw_XxwWO-VsZtLRc';
 export const HAMILTON_SCHEDULE_TAB = 'SHERMAN';
@@ -348,9 +349,11 @@ export function classifyScheduleRows(
   }
 
   // Invoiced (scaled) MT per BOL — split invoices share a BOL, so their qty sums.
+  // Keyed by the sheet's BOL: an invoice renamed to a unique "<BOL>-N" still
+  // belongs to that load here.
   const invoicedMt = new Map<string, number>();
   for (const inv of opts.invoices || []) {
-    const k = normKey(inv.bolNumber);
+    const k = normKey(invoiceSheetBol(inv));
     if (k && typeof inv.qty === 'number' && inv.qty > 0) invoicedMt.set(k, (invoicedMt.get(k) || 0) + inv.qty);
   }
   const scaledFor = (bol: string | undefined) => {
