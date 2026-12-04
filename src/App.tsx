@@ -16225,7 +16225,6 @@ export default function App() {
                           ? invoiceLineItems.map(li => (
                             <div key={li.id} className="whitespace-nowrap leading-tight">
                               {lineItemToShortform(li) || li.productName}
-                              <span className="ml-1.5 text-[9px] font-mono opacity-60">{li.splitNo || li.contractNumber || '—'} · {fmtN(li.totalWeight || 0, 2)} MT{li.mtAmount ? ` @ $${fmtN(li.mtAmount, 2)}` : ''}</span>
                             </div>
                           ))
                           : productDisplay}
@@ -16244,7 +16243,7 @@ export default function App() {
                       <td className={`p-4 text-xs border-r border-[#141414]/10 font-bold ${(i.qty || 0) > 150 ? 'bg-red-50 text-red-700' : ''}`} title={(i.qty || 0) > 150 ? 'Over 150 MT — likely a x1000 / unit-vs-MT glitch. Edit the invoice to correct the quantity.' : ''}>{fmtN((i.qty || 0), 2)}{(i.qty || 0) > 150 && <span className="ml-1" title="Implausible quantity">⚠️</span>}</td>
                           ),
                           pricePerMt: mixedLinePrices ? (
-                      <td className="p-4 text-xs font-bold border-r border-[#141414]/10 font-mono" title="Each contract line has its own price (shown under Product). Open the invoice to edit a line's price.">
+                      <td className="p-4 text-xs font-bold border-r border-[#141414]/10 font-mono" title="Each contract line has its own price. Open the invoice to see or edit a line's price.">
                         {rowPricePerMt ? fmtN(rowPricePerMt, 2) : '—'}
                         <div className="text-[9px] font-normal opacity-60">avg · per line</div>
                       </td>
