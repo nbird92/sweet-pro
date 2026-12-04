@@ -594,6 +594,8 @@ export const COLLECTIONS = {
   logistics: 'logistics',
   freightRates: 'freightRates',
   contracts: 'contracts',
+  // Over-arching customer agreements that contracts are booked under.
+  agreements: 'agreements',
   carriers: 'carriers',
   shipments: 'shipments',
   locations: 'locations',

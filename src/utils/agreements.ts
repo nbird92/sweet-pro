@@ -1,0 +1,81 @@
+// Agreements — over-arching customer agreements that contracts are booked
+// under. One place for the volumes the Agreements table shows and the cap every
+// path that adds or changes contract volume must respect (Customer Quote →
+// Create Contract, Edit Contract, and the Merge / Transfer / Increase tools).
+
+import type { Agreement, Contract, Customer } from '../types';
+
+const mt = (v: number) => v.toLocaleString(undefined, { maximumFractionDigits: 2 });
+
+/** Contracts booked under the agreement — every status (merged-away ones too;
+ *  see agreementContractedVolume for which count). */
+export function contractsUnderAgreement(agreementId: string, contracts: Contract[]): Contract[] {
+  if (!agreementId) return [];
+  return contracts.filter(c => c.agreementId === agreementId);
+}
+
+/** Numbers of contracts merged into another (the Merge tool keeps them,
+ *  inactive, with their volume — the merged contract carries the total). */
+export function mergedAwayContractNumbers(contracts: Contract[]): Set<string> {
+  const out = new Set<string>();
+  for (const c of contracts) {
+    const own = (c.contractNumber || '').trim();
+    for (const n of c.mergedFrom || []) { const t = (n || '').trim(); if (t && t !== own) out.add(t); }
+  }
+  return out;
+}
+
+/** Volume Contracted (MT): the volumes of the contracts booked under the
+ *  agreement, active or inactive (an inactive contract still used the volume
+ *  when it was booked) — except a contract merged into another, whose volume
+ *  the merged contract already carries. */
+export function agreementContractedVolume(agreementId: string, contracts: Contract[], mergedAway: Set<string> = mergedAwayContractNumbers(contracts)): number {
+  if (!agreementId) return 0;
+  return contracts.reduce((s, c) => s + (c.agreementId === agreementId && !mergedAway.has((c.contractNumber || '').trim()) ? (Number(c.contractVolume) || 0) : 0), 0);
+}
+
+/** The most MT contracts may book under the agreement: Max Volume, else the
+ *  Original Volume. 0 = no limit (neither is set). */
+export function agreementCap(a: Pick<Agreement, 'maxVolume' | 'originalVolume'>): number {
+  const max = Number(a.maxVolume) || 0;
+  return max > 0 ? max : (Number(a.originalVolume) || 0);
+}
+
+/** Why a change to the contracts can't be saved: every agreement it pushes past
+ *  its cap. A change that leaves an agreement's total where it was, or lowers
+ *  it, never blocks (so an agreement already over its cap can still be edited
+ *  down, and an unrelated edit to one of its contracts still saves). */
+export function agreementCapViolations(agreements: Agreement[], before: Contract[], after: Contract[]): string[] {
+  const out: string[] = [];
+  const mergedBefore = mergedAwayContractNumbers(before);
+  const mergedAfter = mergedAwayContractNumbers(after);
+  for (const a of agreements) {
+    const cap = agreementCap(a);
+    if (!(cap > 0)) continue;
+    const was = agreementContractedVolume(a.id, before, mergedBefore);
+    const now = agreementContractedVolume(a.id, after, mergedAfter);
+    if (now > cap + 1e-6 && now > was + 1e-6) {
+      const limit = (Number(a.maxVolume) || 0) > 0 ? 'Max Volume' : 'Original Volume';
+      out.push(`Agreement ${a.agreementNumber || '(no number)'}${a.customerName ? ` (${a.customerName})` : ''} allows ${mt(cap)} MT (its ${limit}). Its contracts would total ${mt(now)} MT, which is ${mt(now - cap)} MT over.`);
+    }
+  }
+  return out;
+}
+
+/** Does the agreement belong to this customer? Matched by id, then by name. */
+export function agreementIsForCustomer(a: Agreement, customer: Pick<Customer, 'id' | 'name'> | undefined, customerName?: string): boolean {
+  if (customer && a.customerId && a.customerId === customer.id) return true;
+  const name = (customer?.name || customerName || '').trim().toLowerCase();
+  return !!name && (a.customerName || '').trim().toLowerCase() === name;
+}
+
+export const AGREEMENT_PREFIX = 'AGR-';
+/** The next free agreement number (AGR-00001, AGR-00002…), given every number in use. */
+export function nextAgreementNumber(existing: Array<string | undefined | null>): string {
+  let max = 0;
+  for (const n of existing) {
+    const m = /^AGR-(\d+)$/i.exec(String(n || '').trim());
+    if (m) max = Math.max(max, parseInt(m[1], 10));
+  }
+  return `${AGREEMENT_PREFIX}${String(max + 1).padStart(5, '0')}`;
+}

@@ -400,6 +400,47 @@ export interface Contract {
   /** Contract numbers merged into this one (Merge tool). Their invoices and
    *  orders count toward this contract's volume taken / on order. */
   mergedFrom?: string[];
+  /** The agreement this contract is booked under (Agreements page) — its id,
+   *  and its number mirrored for display / change notes. */
+  agreementId?: string;
+  agreementNumber?: string;
+}
+
+/** A product on an agreement, with the differential (CAD/MT) every contract
+ *  booked under the agreement gets for it. */
+export interface AgreementProduct {
+  id: string;
+  /** QA / SKU id of the exact catalog product. */
+  productKey: string;
+  /** The catalog value order lines carry (what contract lines match on). */
+  productName: string;
+  /** Full catalog product name for display. */
+  productDisplayName?: string;
+  differentialCadMt: number;
+}
+
+/** An over-arching agreement with a customer that contracts are booked under.
+ *  It fixes the margin, ocean freight and product differentials; contracts
+ *  booked under it may total no more than Max Volume (Original Volume when no
+ *  Max is set). */
+export interface Agreement {
+  id: string;
+  agreementNumber: string;
+  customerId: string;
+  customerName: string;
+  startDate: string;
+  endDate: string;
+  marginCadMt: number;
+  oceanFreightUsdMt: number;
+  originalVolume: number;
+  minVolume?: number;
+  maxVolume?: number;
+  products?: AgreementProduct[];
+  notes?: string;
+  /** Defaults to true. Inactive agreements can't be picked on the Customer Quote. */
+  active?: boolean;
+  createdAt?: string;
+  createdBy?: string;
 }
 
 export interface ContractLine {

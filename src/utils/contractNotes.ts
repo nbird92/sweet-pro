@@ -13,6 +13,7 @@ const FIELDS: Array<[keyof Contract, string, Kind]> = [
   ['customerName', 'Customer', 'text'],
   ['customerNumber', 'Customer No.', 'text'],
   ['itasName', 'ITAS Name', 'text'],
+  ['agreementNumber', 'Agreement', 'text'],
   ['skuName', 'Product', 'text'],
   ['bulkProduct', 'Bulk Product', 'text'],
   ['contractVolume', 'Contract Volume', 'mt'],

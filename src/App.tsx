@@ -65,7 +65,8 @@ import {
   Boxes,
   Copy,
   Pencil,
-  ScrollText
+  ScrollText,
+  Handshake
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
@@ -82,7 +83,7 @@ import { generateBolPdf } from './bolPdf';
 import { generateCoaPdf, isLiquidSugar, resolveCoaSugarType } from './coaPdf';
 import { generateDocumentPackagePdf } from './documentPackagePdf';
 import { sendGmail, idempotencyKey } from './utils/sendEmail';
-import type { EmailDocumentType, CustomerImportRules, QuoteTimeframe } from './types';
+import type { EmailDocumentType, CustomerImportRules, QuoteTimeframe, Agreement, AgreementProduct } from './types';
 // Full-page components are code-split (React.lazy) so their code loads only when
 // the page is first opened, shrinking the initial bundle. Rendered inside one
 // <Suspense> at the renderContent() call site.
@@ -120,6 +121,7 @@ import PageBanner from './components/PageBanner';
 import PageShell, { BannerButton, ToolbarSelect, ToolbarToggle, PageToolbar } from './components/PageShell';
 import LocationCard from './components/LocationCard';
 import { withChangeNote, noteStamp, prependNote } from './utils/contractNotes';
+import { agreementCap, agreementCapViolations, agreementContractedVolume, agreementIsForCustomer, contractsUnderAgreement, mergedAwayContractNumbers, nextAgreementNumber } from './utils/agreements';
 import SavedQuoteBreakdown from './components/SavedQuoteBreakdown';
 import ContractToolsModal, { type ContractToolMode } from './components/ContractToolsModal';
 import { ColumnsMenu, makeColumnLayout } from './components/ColumnsMenu';
@@ -975,6 +977,7 @@ export default function App() {
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [chepPalletMovements, setChepPalletMovements] = useState<ChepPalletMovement[]>([]);
   const [contracts, setContracts] = useState<Contract[]>([]);
+  const [agreements, setAgreements] = useState<Agreement[]>([]);
   const [carriers, setCarriers] = useState<Carrier[]>([]);
   const [locations, setLocations] = useState<Location[]>([]);
   const [transfers, setTransfers] = useState<Transfer[]>([]);
@@ -8169,6 +8172,7 @@ export default function App() {
     logistics: JSON.stringify([]),
     freightrates: JSON.stringify([]),
     contracts: JSON.stringify([]),
+    agreements: JSON.stringify([]),
     carriers: JSON.stringify([]),
     shipments: JSON.stringify([]),
     locations: JSON.stringify([]),
@@ -8316,6 +8320,18 @@ export default function App() {
         });
         setContracts(mapped);
         lastSyncedData.current.contracts = JSON.stringify(mapped);
+      }
+      if (data.agreements?.length) {
+        const num = (v: any) => parseFloat(v) || 0;
+        const mapped = data.agreements.map((a: any) => ({
+          ...a,
+          marginCadMt: num(a.marginCadMt),
+          oceanFreightUsdMt: num(a.oceanFreightUsdMt),
+          originalVolume: num(a.originalVolume),
+          active: a.active !== false,
+        }));
+        setAgreements(mapped);
+        lastSyncedData.current.agreements = JSON.stringify(mapped);
       }
       if (data.carriers?.length) {
         setCarriers(data.carriers);
@@ -8855,6 +8871,7 @@ export default function App() {
         { collection: COLLECTIONS.logistics, key: 'logistics', data: supplyChain },
         { collection: COLLECTIONS.freightRates, key: 'freightrates', data: freightRates },
         { collection: COLLECTIONS.contracts, key: 'contracts', data: contracts },
+        { collection: COLLECTIONS.agreements, key: 'agreements', data: agreements },
         { collection: COLLECTIONS.carriers, key: 'carriers', data: carriers },
         { collection: COLLECTIONS.shipments, key: 'shipments', data: [...hamiltonShipments, ...vancouverShipments], sources: [hamiltonShipments, vancouverShipments] },
         { collection: COLLECTIONS.locations, key: 'locations', data: locations },
@@ -9332,7 +9349,7 @@ export default function App() {
     // without them an edit touching only those collections never armed the timer
     // and silently stayed unsynced for the whole session. (lastSynced/user are
     // deliberately NOT deps — see the refs above.)
-  }, [customers, skus, supplyChain, freightRates, contracts, carriers, hamiltonShipments, vancouverShipments, locations, transfers, invoices, productGroups, orders, conferences, people, qaProducts, fuelSurcharges, tollingFees, vendors, demurrageInvoices, chepPalletMovements, salesLeads, sampleRequests, qaTemplates, sugarTypes, lotCodes, fiscalYears, customerForecasts, customerGroups, packagingFormats, namingFormulas, shippingTermsList, departments, emailLog, emailSettings, returnOrders, poImportLog, poPendingImports, inboxTriage, poAmendments, poLearned]);
+  }, [customers, skus, supplyChain, freightRates, contracts, agreements, carriers, hamiltonShipments, vancouverShipments, locations, transfers, invoices, productGroups, orders, conferences, people, qaProducts, fuelSurcharges, tollingFees, vendors, demurrageInvoices, chepPalletMovements, salesLeads, sampleRequests, qaTemplates, sugarTypes, lotCodes, fiscalYears, customerForecasts, customerGroups, packagingFormats, namingFormulas, shippingTermsList, departments, emailLog, emailSettings, returnOrders, poImportLog, poPendingImports, inboxTriage, poAmendments, poLearned]);
 
   // ONE-CLICK RECOVERY for a jammed write queue (see writeQueueJammed). Clears
   // this browser's local Firestore cache — including the stuck mutation queue —
@@ -11042,6 +11059,14 @@ export default function App() {
   const [editingSku, setEditingSku] = useState<SKU | null>(null);
   const [editingFreightRate, setEditingFreightRate] = useState<FreightRate | null>(null);
   const [editingContract, setEditingContract] = useState<Contract | null>(null);
+  // Agreements page: add / edit menu (an id not in `agreements` = new), the
+  // Volume Contracted popup (agreement id), inactive toggle and column menu.
+  const [editingAgreement, setEditingAgreement] = useState<Agreement | null>(null);
+  const [agreementContractsPopup, setAgreementContractsPopup] = useState<string | null>(null);
+  const [showInactiveAgreements, setShowInactiveAgreements] = useState(false);
+  const [agreementColsMenuOpen, setAgreementColsMenuOpen] = useState(false);
+  // Customer Quote → Agreement the contract is booked under (agreement id).
+  const [quoteAgreementId, setQuoteAgreementId] = useState('');
   const [selectedContractDetail, setSelectedContractDetail] = useState<Contract | null>(null);
   const [isAddingCustomer, setIsAddingCustomer] = useState(false);
   const [isAddingSku, setIsAddingSku] = useState(false);
@@ -12770,6 +12795,41 @@ export default function App() {
     });
   };
 
+  /** Customer Quote → Agreement picked: its margin and ocean freight fill the
+   *  quote, and its products (with the agreement's differentials) are added to
+   *  the quote's product lines — replacing a line for the same product. */
+  const applyQuoteAgreement = (id: string) => {
+    setQuoteAgreementId(id);
+    const a = agreements.find(x => x.id === id);
+    if (!a) return;
+    const stamp = Date.now();
+    const lines: QuoteProductLine[] = (a.products || []).filter(p => p.productKey).map((p, i) => ({
+      id: `QP-${stamp}-${i}`,
+      key: p.productKey,
+      value: p.productName,
+      label: p.productDisplayName || productNameToDisplay(p.productName) || p.productName,
+      differentialCadMt: p.differentialCadMt || 0,
+    }));
+    setConfig(prev => ({
+      ...prev,
+      ...(a.marginCadMt > 0 ? { refiningMarginCadMt: a.marginCadMt } : {}),
+      ...(a.oceanFreightUsdMt > 0 ? { oceanFreightUsdMt: a.oceanFreightUsdMt } : {}),
+      ...(lines.length ? { isAddProduct: true } : {}),
+    }));
+    if (lines.length) {
+      const keys = new Set(lines.map(l => l.key));
+      setQuoteProducts(prev => [...prev.filter(l => l.key && !keys.has(l.key)), ...lines]);
+    }
+  };
+  // The quote's customer changed (picked, loaded from a saved quote…): an
+  // agreement that isn't theirs no longer applies.
+  useEffect(() => {
+    if (!quoteAgreementId) return;
+    const a = agreements.find(x => x.id === quoteAgreementId);
+    const cust = customers.find(c => c.name === customer);
+    if (!a || !agreementIsForCustomer(a, cust, customer)) setQuoteAgreementId('');
+  }, [customer, agreements, customers, quoteAgreementId]);
+
   const userDefaultLocationApplied = useRef(false);
   useEffect(() => {
     if (!userDefaultLocation || userDefaultLocationApplied.current) return;
@@ -13717,6 +13777,107 @@ export default function App() {
     setEditingContract(created ? { ...c, contractDate: created } : c);
   };
 
+  // ── Agreements ──────────────────────────────────────────────────────────
+  /** Open the Add Agreement menu, with the next free number filled in. */
+  const openNewAgreement = () => setEditingAgreement({
+    id: `AGR-${Date.now()}`,
+    agreementNumber: nextAgreementNumber(agreements.map(a => a.agreementNumber)),
+    customerId: '',
+    customerName: '',
+    startDate: '',
+    endDate: '',
+    marginCadMt: 0,
+    oceanFreightUsdMt: 0,
+    originalVolume: 0,
+    products: [],
+    active: true,
+  });
+
+  /** Why an agreement can't be saved (null = it can). */
+  const agreementSaveBlocker = (draft: Agreement): string | null => {
+    if (!user || !lastSynced) return "The app hasn't finished syncing with the server yet, so this agreement could NOT be saved. Wait for a recent sync (reload if it's stuck), then save again.";
+    const num = (draft.agreementNumber || '').trim();
+    if (!num) return 'Enter an Agreement Number.';
+    if (agreements.some(a => a.id !== draft.id && (a.agreementNumber || '').trim().toLowerCase() === num.toLowerCase())) return `Agreement number ${num} is already used by another agreement.`;
+    if (!draft.customerId && !(draft.customerName || '').trim()) return 'Select the customer.';
+    if (!(draft.originalVolume > 0)) return 'Enter the Original Volume (MT).';
+    const min = Number(draft.minVolume) || 0, max = Number(draft.maxVolume) || 0;
+    if (min > 0 && min > draft.originalVolume) return 'Minimum Volume can\'t be more than the Original Volume.';
+    if (max > 0 && max < draft.originalVolume) return 'Maximum Volume can\'t be less than the Original Volume.';
+    if (draft.startDate && draft.endDate && draft.endDate < draft.startDate) return 'The End Date is before the Start Date.';
+    const before = agreements.find(a => a.id === draft.id);
+    const booked = contractsUnderAgreement(draft.id, contracts);
+    if (before && booked.length && before.customerId !== draft.customerId && before.customerName !== draft.customerName) {
+      return `${booked.length} contract${booked.length === 1 ? ' is' : 's are'} booked under this agreement for ${before.customerName}, so its customer can't change.`;
+    }
+    const contracted = agreementContractedVolume(draft.id, contracts);
+    const cap = agreementCap(draft);
+    if (cap > 0 && contracted > cap + 1e-6) {
+      return `Contracts booked under this agreement already total ${fmtN(contracted, 2)} MT, so its ${max > 0 ? 'Maximum' : 'Original'} Volume can't be less than that.`;
+    }
+    return null;
+  };
+
+  const saveAgreement = (draft: Agreement) => {
+    const blocked = agreementSaveBlocker(draft);
+    if (blocked) { setErrorBox(blocked); return; }
+    const before = agreements.find(a => a.id === draft.id);
+    const cust = customers.find(c => c.id === draft.customerId);
+    const num = draft.agreementNumber.trim();
+    const saved: Agreement = {
+      ...draft,
+      agreementNumber: num,
+      customerName: cust?.name || draft.customerName,
+      minVolume: Number(draft.minVolume) > 0 ? Number(draft.minVolume) : undefined,
+      maxVolume: Number(draft.maxVolume) > 0 ? Number(draft.maxVolume) : undefined,
+      products: (draft.products || []).filter(p => p.productKey),
+      ...(before ? {} : { createdAt: new Date().toISOString(), createdBy: user?.displayName || user?.email || undefined }),
+    };
+    setAgreements(prev => before ? prev.map(a => a.id === saved.id ? saved : a) : [...prev, saved]);
+    saveNow(COLLECTIONS.agreements, [saved]);
+    // Renumbered: the contracts booked under it show the new number.
+    let followed = 0;
+    if (before && (before.agreementNumber || '').trim() !== num) {
+      const moved = contracts.filter(c => c.agreementId === saved.id).map(c => ({ ...c, agreementNumber: num }));
+      if (moved.length) {
+        const byId = new Map(moved.map(c => [c.id, c] as const));
+        setContracts(prev => prev.map(c => byId.get(c.id) || c));
+        saveNow(COLLECTIONS.contracts, moved);
+        followed = moved.length;
+      }
+    }
+    setEditingAgreement(null);
+    setSuccessBox(`Agreement ${num} ${before ? 'saved' : 'created'} for ${saved.customerName}.${followed ? `\n\n${followed} contract${followed === 1 ? '' : 's'} booked under it now show the new number.` : ''}`);
+  };
+
+  /** Delete an agreement — only when no contract is booked under it (otherwise
+   *  inactivate it, so the contracts keep their agreement). */
+  const deleteAgreement = (a: Agreement) => {
+    if (!user || !lastSynced) { setErrorBox("The app hasn't finished syncing with the server yet, so this agreement could NOT be deleted. Wait for a recent sync, then try again."); return; }
+    const booked = contractsUnderAgreement(a.id, contracts);
+    if (booked.length) { setErrorBox(`Agreement ${a.agreementNumber} has ${booked.length} contract${booked.length === 1 ? '' : 's'} booked under it, so it can't be deleted. Inactivate it instead.`); return; }
+    if (!window.confirm(`Delete agreement ${a.agreementNumber} (${a.customerName})? This cannot be undone.`)) return;
+    recordUserDeletes(COLLECTIONS.agreements, [a.id]);
+    setAgreements(prev => prev.filter(x => x.id !== a.id));
+    setEditingAgreement(null);
+    setSuccessBox(`Agreement ${a.agreementNumber} deleted.`);
+  };
+
+  const toggleAgreementActive = (a: Agreement) => {
+    if (!user || !lastSynced) { setErrorBox("The app hasn't finished syncing with the server yet, so this agreement could NOT be changed. Wait for a recent sync, then try again."); return; }
+    const toggled: Agreement = { ...a, active: a.active === false };
+    setAgreements(prev => prev.map(x => x.id === a.id ? toggled : x));
+    saveNow(COLLECTIONS.agreements, [toggled]);
+    setSuccessBox(`Agreement ${a.agreementNumber} ${toggled.active ? 'reactivated' : 'inactivated'}.${toggled.active ? '' : ' It can no longer be picked on the Customer Quote; contracts booked under it keep it.'}`);
+  };
+
+  /** Why a change to the contracts would book an agreement past its cap
+   *  (null = it wouldn't). Every path that adds or changes contract volume. */
+  const agreementCapBlocker = (before: Contract[], after: Contract[]): string | null => {
+    const v = agreementCapViolations(agreements, before, after);
+    return v.length ? `${v.join('\n\n')}\n\nContracts can't be booked over an agreement's volume. Lower the volume, or raise the agreement's Maximum Volume on the Agreements page.` : null;
+  };
+
   const toggleContractActive = (id: string) => {
     const contract = contracts.find(c => c.id === id);
     if (!contract) return;
@@ -13840,6 +14001,14 @@ export default function App() {
     if (selectedQuoteLead) {
       return `${customer} is a sales lead, not a customer yet. Add them on the Customers page first, then create the contract.`;
     }
+    // Booked under an agreement: never past its volume.
+    if (quoteAgreementId) {
+      const a = agreements.find(x => x.id === quoteAgreementId);
+      if (!a) return 'The agreement picked on this quote no longer exists. Pick another agreement (or none), then create the contract.';
+      const probe = { id: '__new-contract__', contractNumber: '', agreementId: a.id, contractVolume: Number(config.volumeMt) || 0 } as Contract;
+      const over = agreementCapBlocker(contracts, [...contracts, probe]);
+      if (over) return over;
+    }
     return null;
   };
   const createContract = () => {
@@ -13860,6 +14029,7 @@ export default function App() {
     // Molasses), which is how contracts used to show the wrong product.
     const bulkOpt = bulkProductOptions(quoteBulkProductKey).find(o => o.key === quoteBulkProductKey);
     const today = new Date().toISOString().split('T')[0];
+    const quoteAgreement = agreements.find(a => a.id === quoteAgreementId);
     const newContract: Contract = {
       id: `CON-${Date.now()}`,
       // Temporary number until the ITAS number is typed in (TMP-00001…).
@@ -13881,7 +14051,8 @@ export default function App() {
       delivered: !!config.isDelivered,
       finalPrice: calculations.finalMt,
       currency: config.currency,
-      notes: `${noteStamp(user?.displayName || user?.email || undefined)} CREATED from the Customer Quote tool for ${customer}: ${config.volumeMt} MT at ${calculations.currencySymbol} $${(calculations.finalMt || 0).toFixed(2)}/MT (temporary number — replace with the ITAS number).`,
+      notes: `${noteStamp(user?.displayName || user?.email || undefined)} CREATED from the Customer Quote tool for ${customer}: ${config.volumeMt} MT at ${calculations.currencySymbol} $${(calculations.finalMt || 0).toFixed(2)}/MT${quoteAgreement ? ` under agreement ${quoteAgreement.agreementNumber}` : ''} (temporary number — replace with the ITAS number).`,
+      ...(quoteAgreement ? { agreementId: quoteAgreement.id, agreementNumber: quoteAgreement.agreementNumber } : {}),
       shippingTerms: config.shippingTerms || '',
       fxRate: config.fxRate,
       rawPriceUsdMt: calculations.rawMtUsd,
@@ -14532,6 +14703,7 @@ export default function App() {
     { name: 'Supply Chain', icon: Truck },
     { name: 'Tolling Fees', icon: DollarSign },
     { name: 'Contracts', icon: FileText },
+    { name: 'Agreements', icon: Handshake },
     { name: 'Transfers', icon: ArrowRightLeft },
     { name: 'Orders', icon: ShoppingCart },
     { name: 'Stock Requests', icon: Boxes },
@@ -14555,6 +14727,12 @@ export default function App() {
   const navItems = useMemo(() => {
     if (pageOrder.length === 0) return defaultNavItems;
     const orderMap = new Map<string, number>(pageOrder.map((name, idx) => [name, idx]));
+    // A page added after the order was saved lands right after the page it
+    // belongs with, rather than at the bottom of the menu.
+    const NEW_PAGE_AFTER: Record<string, string> = { Agreements: 'Contracts' };
+    for (const [page, after] of Object.entries(NEW_PAGE_AFTER)) {
+      if (!orderMap.has(page) && orderMap.has(after)) orderMap.set(page, orderMap.get(after)! + 0.5);
+    }
     return [...defaultNavItems].sort((a, b) => {
       const aIdx: number = orderMap.get(a.name) ?? 999;
       const bIdx: number = orderMap.get(b.name) ?? 999;
@@ -19642,6 +19820,278 @@ export default function App() {
       );
     }
 
+    if (activePage === 'Agreements') {
+      // Same table as Contract Management: column show/hide (saved per user),
+      // sortable headers, expandable rows, edit + inactivate actions.
+      const AGREEMENT_COLS_KEY = 'agreements-table';
+      const AGREEMENT_COLUMNS: Array<[string, string]> = [
+        ['customerName', 'Customer Name'], ['startDate', 'Start Date'], ['endDate', 'End Date'],
+        ['marginCadMt', 'Margin (CAD/MT)'], ['oceanFreightUsdMt', 'Ocean Freight (USD/MT)'],
+        ['originalVolume', 'Original Volume (MT)'], ['volumeContracted', 'Volume Contracted (MT)'],
+        ['volumeRemaining', 'Volume Remaining (MT)'], ['status', 'Status'],
+      ];
+      const agrHiddenCols = new Set(columnVisibilityStore.get(AGREEMENT_COLS_KEY) || []);
+      const showAgrCol = (key: string) => !agrHiddenCols.has(key);
+      // Agreement No. and Actions are always shown.
+      const agrVisibleColCount = 2 + AGREEMENT_COLUMNS.filter(([k]) => showAgrCol(k)).length;
+      const mergedAway = mergedAwayContractNumbers(contracts);
+      const agrStats = new Map<string, { contracted: number; remaining: number; count: number }>(agreements.map(a => {
+        const contracted = agreementContractedVolume(a.id, contracts, mergedAway);
+        return [a.id, { contracted, remaining: (a.originalVolume || 0) - contracted, count: contractsUnderAgreement(a.id, contracts).length }];
+      }));
+      const activeOnlyAgreements = showInactiveAgreements ? agreements : agreements.filter(a => a.active !== false);
+      const searchedAgreements = getSortedAndFilteredData<Agreement>(activeOnlyAgreements, ['agreementNumber', 'customerName', 'notes']);
+      // Sort on the value each column displays; blanks always last.
+      const agrSortValue = (a: Agreement, key: string): number | string | null => {
+        const st = agrStats.get(a.id);
+        switch (key) {
+          case 'volumeContracted': return st ? st.contracted : 0;
+          case 'volumeRemaining': return st ? st.remaining : (a.originalVolume || 0);
+          case 'marginCadMt': case 'oceanFreightUsdMt': case 'originalVolume': {
+            const n = Number(a[key]);
+            return Number.isFinite(n) && n !== 0 ? n : null;
+          }
+          case 'active': return a.active === false ? 0 : 1;
+          default: {
+            const v = (a as any)[key];
+            return v === undefined || v === null || String(v).trim() === '' ? null : String(v).trim();
+          }
+        }
+      };
+      const filteredAgreements = sortConfig
+        ? [...searchedAgreements].sort((a, b) => {
+            const va = agrSortValue(a, sortConfig.key);
+            const vb = agrSortValue(b, sortConfig.key);
+            if (va === null && vb === null) return 0;
+            if (va === null) return 1;
+            if (vb === null) return -1;
+            const cmp = typeof va === 'number' && typeof vb === 'number'
+              ? va - vb
+              : String(va).localeCompare(String(vb), undefined, { numeric: true, sensitivity: 'base' });
+            return sortConfig.direction === 'asc' ? cmp : -cmp;
+          })
+        : searchedAgreements;
+      const inactiveAgreementCount = agreements.filter(a => a.active === false).length;
+      const productsText = (a: Agreement) => (a.products || [])
+        .map(p => `${p.productDisplayName || productNameToDisplay(p.productName) || p.productName} (${(p.differentialCadMt || 0) < 0 ? '−' : '+'}$${fmtN(Math.abs(p.differentialCadMt || 0), 2)})`).join('; ');
+      const agreementExportSheets = (): SheetSpec[] => [{
+        sheetName: 'Agreements',
+        title: 'Agreements',
+        subtitle: `Generated ${new Date().toLocaleDateString()} | ${filteredAgreements.length} agreements`,
+        columns: [
+          { header: 'Agreement No.', key: 'agreementNumber' },
+          { header: 'Customer Name', key: 'customerName' },
+          { header: 'Start Date', key: 'startDate' },
+          { header: 'End Date', key: 'endDate' },
+          { header: 'Margin (CAD/MT)', key: 'marginCadMt', format: 'number' },
+          { header: 'Ocean Freight (USD/MT)', key: 'oceanFreightUsdMt', format: 'number' },
+          { header: 'Original Volume (MT)', key: 'originalVolume', format: 'number' },
+          { header: 'Minimum Volume (MT)', key: 'minVolumeX', format: 'number' },
+          { header: 'Maximum Volume (MT)', key: 'maxVolumeX', format: 'number' },
+          { header: 'Volume Contracted (MT)', key: 'volumeContracted', format: 'number' },
+          { header: 'Volume Remaining (MT)', key: 'volumeRemaining', format: 'number' },
+          { header: 'Products & Differentials (CAD/MT)', key: 'productsX' },
+          { header: 'Status', key: 'statusX' },
+        ],
+        rows: filteredAgreements.map(a => {
+          const st = agrStats.get(a.id);
+          return { ...a, minVolumeX: a.minVolume ?? '', maxVolumeX: a.maxVolume ?? '', volumeContracted: st?.contracted ?? 0, volumeRemaining: st?.remaining ?? 0, productsX: productsText(a), statusX: a.active === false ? 'Inactive' : 'Active' };
+        }) as any[],
+      }];
+      return (
+        <div className="space-y-0">
+          <PageBanner
+            icon={<Handshake size={18} />}
+            title="Agreements"
+            count={filteredAgreements.length}
+            exportSheets={agreementExportSheets}
+            exportFileName="Agreements"
+          >
+            <BannerButton icon={<Plus size={12} />} onClick={openNewAgreement} title="Add a new agreement">Add Agreement</BannerButton>
+            <button
+              onClick={() => setShowInactiveAgreements(v => !v)}
+              className="px-4 py-2 text-[#E4E3E0] text-[10px] font-bold uppercase flex items-center gap-1.5 hover:bg-white/10 transition-colors whitespace-nowrap"
+              title={showInactiveAgreements ? 'Hide inactive agreements' : 'Show inactive agreements'}
+            >
+              {showInactiveAgreements ? <EyeOff size={12} /> : <Eye size={12} />}
+              {showInactiveAgreements ? 'Hide Inactive' : 'Show Inactive'}
+              {inactiveAgreementCount > 0 && <span className="opacity-60">({inactiveAgreementCount})</span>}
+            </button>
+          </PageBanner>
+          <PageToolbar
+            search={{ value: searchTerm, onChange: setSearchTerm, placeholder: 'Search agreements by number, customer or notes…' }}
+            toolbarRight={<>
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setAgreementColsMenuOpen(v => !v)}
+                className="flex items-center gap-1.5 px-3 py-2 bg-white border border-[#141414] text-[10px] font-bold uppercase hover:bg-[#F5F5F5] transition-colors whitespace-nowrap"
+                title="Show or hide columns"
+              >
+                <SlidersHorizontal size={12} /> Columns{agrHiddenCols.size ? ` (${agrHiddenCols.size} hidden)` : ''}
+              </button>
+              {agreementColsMenuOpen && (
+                <>
+                  <div className="fixed inset-0 z-30" onClick={() => setAgreementColsMenuOpen(false)} />
+                  <div className="absolute right-0 mt-1 z-40 bg-white border border-[#141414] shadow-[4px_4px_0px_0px_rgba(20,20,20,1)] w-60 max-h-[60vh] overflow-y-auto">
+                    <div className="px-3 py-2 border-b border-[#141414]/10 flex items-center justify-between">
+                      <span className="text-[10px] uppercase font-bold opacity-60">Show columns</span>
+                      <button onClick={() => columnVisibilityStore.set(AGREEMENT_COLS_KEY, [])} className="text-[10px] underline decoration-dotted opacity-70 hover:opacity-100">Show all</button>
+                    </div>
+                    {AGREEMENT_COLUMNS.map(([key, label]) => (
+                      <label key={key} className="flex items-center gap-2 px-3 py-1.5 text-xs cursor-pointer hover:bg-[#F5F5F5]">
+                        <input
+                          type="checkbox"
+                          checked={!agrHiddenCols.has(key)}
+                          onChange={() => {
+                            const next = new Set(agrHiddenCols);
+                            if (next.has(key)) next.delete(key); else next.add(key);
+                            columnVisibilityStore.set(AGREEMENT_COLS_KEY, [...next]);
+                          }}
+                          className="accent-[#141414]"
+                        />
+                        {label}
+                      </label>
+                    ))}
+                    <div className="px-3 py-2 border-t border-[#141414]/10 text-[10px] opacity-50">Agreement No. and Actions are always shown. Saved to your account.</div>
+                  </div>
+                </>
+              )}
+            </div>
+            </>}
+          />
+
+          <div className="px-6 py-4">
+          <div className="bg-white border border-[#141414] shadow-[4px_4px_0px_0px_rgba(20,20,20,1)] overflow-auto max-h-[calc(100vh-13rem)]">
+            <table className="std-table w-full text-left border-collapse">
+              <thead className="sticky top-0 z-20">
+                <tr className="bg-[#141414] text-[#E4E3E0] text-[10px] uppercase tracking-widest">
+                  <SortableHeader label="Agreement No." sortKey="agreementNumber" currentSort={sortConfig} onSort={handleSort} className="min-w-[160px]" />
+                  {showAgrCol('customerName') && <SortableHeader label="Customer Name" sortKey="customerName" currentSort={sortConfig} onSort={handleSort} />}
+                  {showAgrCol('startDate') && <SortableHeader label="Start Date" sortKey="startDate" currentSort={sortConfig} onSort={handleSort} />}
+                  {showAgrCol('endDate') && <SortableHeader label="End Date" sortKey="endDate" currentSort={sortConfig} onSort={handleSort} />}
+                  {showAgrCol('marginCadMt') && <SortableHeader label="Margin (CAD/MT)" sortKey="marginCadMt" currentSort={sortConfig} onSort={handleSort} />}
+                  {showAgrCol('oceanFreightUsdMt') && <SortableHeader label="Ocean Freight (USD/MT)" sortKey="oceanFreightUsdMt" currentSort={sortConfig} onSort={handleSort} />}
+                  {showAgrCol('originalVolume') && <SortableHeader label="Original Volume (MT)" sortKey="originalVolume" currentSort={sortConfig} onSort={handleSort} />}
+                  {showAgrCol('volumeContracted') && <SortableHeader label="Volume Contracted (MT)" sortKey="volumeContracted" currentSort={sortConfig} onSort={handleSort} />}
+                  {showAgrCol('volumeRemaining') && <SortableHeader label="Volume Remaining (MT)" sortKey="volumeRemaining" currentSort={sortConfig} onSort={handleSort} />}
+                  {showAgrCol('status') && <SortableHeader label="Status" sortKey="active" currentSort={sortConfig} onSort={handleSort} />}
+                  <th className="p-3">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#141414]">
+                {filteredAgreements.length === 0 && (
+                  <tr>
+                    <td colSpan={agrVisibleColCount} className="p-8 text-center text-xs opacity-50 italic">
+                      {agreements.length === 0 ? 'No agreements yet — click Add Agreement to create the first one.' : 'No agreements match.'}
+                    </td>
+                  </tr>
+                )}
+                {filteredAgreements.map(a => {
+                  const st = agrStats.get(a.id) || { contracted: 0, remaining: a.originalVolume || 0, count: 0 };
+                  const cap = agreementCap(a);
+                  return (
+                  <React.Fragment key={a.id}>
+                    <tr style={{ contentVisibility: 'auto', containIntrinsicSize: '0 48px' } as React.CSSProperties} className={`hover:bg-[#F9F9F9] transition-colors group cursor-pointer ${a.active === false ? 'opacity-50' : ''}`} onClick={() => setEditingAgreement(a)}>
+                      <td className="p-3 text-xs font-bold border-r border-[#141414]/10 min-w-[160px]">{a.agreementNumber || '—'}</td>
+                      {showAgrCol('customerName') && <td className="p-3 text-xs border-r border-[#141414]/10 font-bold">{a.customerName || '—'}</td>}
+                      {showAgrCol('startDate') && <td className="p-3 text-xs border-r border-[#141414]/10">{a.startDate || '—'}</td>}
+                      {showAgrCol('endDate') && <td className="p-3 text-xs border-r border-[#141414]/10">{a.endDate || '—'}</td>}
+                      {showAgrCol('marginCadMt') && <td className="p-3 text-xs border-r border-[#141414]/10 font-mono">{a.marginCadMt ? `$${fmtN(a.marginCadMt, 2)}` : '—'}</td>}
+                      {showAgrCol('oceanFreightUsdMt') && <td className="p-3 text-xs border-r border-[#141414]/10 font-mono">{a.oceanFreightUsdMt ? `USD $${fmtN(a.oceanFreightUsdMt, 2)}` : '—'}</td>}
+                      {showAgrCol('originalVolume') && <td className="p-3 text-xs border-r border-[#141414]/10">{fmtN(a.originalVolume, 2)}</td>}
+                      {showAgrCol('volumeContracted') && <td className="p-3 text-xs font-bold border-r border-[#141414]/10">
+                        <button
+                          onClick={(e) => { e.stopPropagation(); setAgreementContractsPopup(agreementContractsPopup === a.id ? null : a.id); }}
+                          className="text-blue-600 underline decoration-dotted underline-offset-2 hover:text-blue-800 cursor-pointer"
+                          title={`View the ${st.count} contract${st.count === 1 ? '' : 's'} booked under this agreement`}
+                        >
+                          {fmtN(st.contracted, 2)}
+                        </button>
+                      </td>}
+                      {showAgrCol('volumeRemaining') && <td className={`p-3 text-xs font-bold border-r border-[#141414]/10 ${st.remaining < 0 ? 'text-red-700' : ''}`}>
+                        {fmtN(st.remaining, 2)}
+                      </td>}
+                      {showAgrCol('status') && <td className="p-3 text-xs border-r border-[#141414]/10">
+                        <span className={`px-2 py-0.5 text-[10px] font-bold uppercase ${a.active !== false ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
+                          {a.active !== false ? 'Active' : 'Inactive'}
+                        </span>
+                      </td>}
+                      <td className="p-3 text-xs flex items-center gap-2">
+                        <button onClick={(e) => { e.stopPropagation(); toggleRow(a.id); }} className="p-1 hover:bg-[#141414] hover:text-[#E4E3E0] transition-colors">
+                          {expandedRows.has(a.id) ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                        </button>
+                        <button onClick={(e) => { e.stopPropagation(); setEditingAgreement(a); }} className="p-1 hover:bg-[#141414] hover:text-[#E4E3E0] transition-colors" title="Edit Agreement">
+                          <Edit2 size={14} />
+                        </button>
+                        <button onClick={(e) => { e.stopPropagation(); toggleAgreementActive(a); }} className={`p-1 transition-colors ${a.active !== false ? 'hover:bg-amber-500 hover:text-white' : 'hover:bg-green-500 hover:text-white'}`} title={a.active !== false ? 'Inactivate Agreement' : 'Reactivate Agreement'}>
+                          <Power size={14} />
+                        </button>
+                      </td>
+                    </tr>
+                    <AnimatePresence>
+                      {expandedRows.has(a.id) && (
+                        <tr>
+                          <td colSpan={agrVisibleColCount} className="p-0">
+                            <motion.div
+                              initial={{ height: 0, opacity: 0 }}
+                              animate={{ height: 'auto', opacity: 1 }}
+                              exit={{ height: 0, opacity: 0 }}
+                              className="overflow-hidden bg-[#F5F5F5] border-t border-[#141414]/10"
+                            >
+                              <div className="p-4 grid grid-cols-4 gap-4">
+                                <div className="space-y-1">
+                                  <label className="text-[10px] uppercase font-bold opacity-50">Minimum Volume</label>
+                                  <div className="text-xs font-bold">{a.minVolume ? `${fmtN(a.minVolume, 2)} MT` : '—'}</div>
+                                </div>
+                                <div className="space-y-1">
+                                  <label className="text-[10px] uppercase font-bold opacity-50">Maximum Volume</label>
+                                  <div className="text-xs font-bold">{a.maxVolume ? `${fmtN(a.maxVolume, 2)} MT` : '—'}</div>
+                                </div>
+                                <div className="space-y-1">
+                                  <label className="text-[10px] uppercase font-bold opacity-50">Left to Book</label>
+                                  <div className={`text-xs font-bold ${cap > 0 && cap - st.contracted < 0 ? 'text-red-700' : ''}`}>
+                                    {cap > 0 ? `${fmtN(cap - st.contracted, 2)} MT` : '—'}
+                                    <span className="font-normal opacity-60"> {cap > 0 ? `of the ${a.maxVolume ? 'Maximum' : 'Original'} Volume` : ''}</span>
+                                  </div>
+                                </div>
+                                <div className="space-y-1">
+                                  <label className="text-[10px] uppercase font-bold opacity-50">Contracts</label>
+                                  <div className="text-xs font-bold">{st.count}</div>
+                                </div>
+                                {a.minVolume ? (
+                                  <div className="col-span-4 space-y-1">
+                                    <label className="text-[10px] uppercase font-bold opacity-50">Minimum Commitment</label>
+                                    <div className={`text-xs font-bold ${st.contracted < a.minVolume ? 'text-amber-700' : 'text-green-700'}`}>
+                                      {st.contracted < a.minVolume ? `${fmtN(a.minVolume - st.contracted, 2)} MT still to contract to reach the minimum.` : 'Minimum volume contracted.'}
+                                    </div>
+                                  </div>
+                                ) : null}
+                                <div className="col-span-4 space-y-1">
+                                  <label className="text-[10px] uppercase font-bold opacity-50">Products &amp; Differentials (CAD/MT)</label>
+                                  <div className="text-xs">{productsText(a) || <span className="italic opacity-60">No products on this agreement.</span>}</div>
+                                </div>
+                                <div className="col-span-4 space-y-1">
+                                  <label className="text-[10px] uppercase font-bold opacity-50">Notes</label>
+                                  <div className="text-xs italic whitespace-pre-wrap">{a.notes || 'No notes available.'}</div>
+                                </div>
+                              </div>
+                            </motion.div>
+                          </td>
+                        </tr>
+                      )}
+                    </AnimatePresence>
+                  </React.Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          </div>
+        </div>
+      );
+    }
+
     if (activePage === 'US #11 Market') {
       // Resolve column keys dynamically from data
       const resolveKey = (row: any, ...candidates: string[]) => {
@@ -20423,6 +20873,60 @@ export default function App() {
                 Sales lead{selectedQuoteLead.contactName ? ` · ${selectedQuoteLead.contactName}` : ''}{selectedQuoteLead.contactEmail ? ` · ${selectedQuoteLead.contactEmail}` : ''} — add as a customer before creating a contract
               </div>
             )}
+            {/* Agreement Number — the customer's agreements; picking one fills
+                the margin, ocean freight and its products / differentials, and
+                the contract is booked under it (within its volume). */}
+            {(() => {
+              const cust = customers.find(c => c.name === customer);
+              const mergedAway = mergedAwayContractNumbers(contracts);
+              const left = (a: Agreement) => { const cap = agreementCap(a); return cap > 0 ? cap - agreementContractedVolume(a.id, contracts, mergedAway) : null; };
+              const custAgreements = customer
+                ? agreements.filter(a => a.active !== false && agreementIsForCustomer(a, cust, customer))
+                    .sort((a, b) => (b.startDate || '').localeCompare(a.startDate || '') || a.agreementNumber.localeCompare(b.agreementNumber, undefined, { numeric: true }))
+                : [];
+              const sel = agreements.find(a => a.id === quoteAgreementId);
+              const selLeft = sel ? left(sel) : null;
+              const differs = sel && ((sel.marginCadMt > 0 && Math.abs((config.refiningMarginCadMt || 0) - sel.marginCadMt) > 0.005)
+                || (sel.oceanFreightUsdMt > 0 && Math.abs((config.oceanFreightUsdMt || 0) - sel.oceanFreightUsdMt) > 0.005));
+              return (
+                <div className="mt-4 space-y-1">
+                  <label className="text-[10px] uppercase font-bold opacity-60">Agreement Number</label>
+                  <select
+                    value={quoteAgreementId}
+                    onChange={(e) => applyQuoteAgreement(e.target.value)}
+                    disabled={!customer || (!custAgreements.length && !sel)}
+                    className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:outline-none focus:ring-2 focus:ring-[#141414]/10 disabled:opacity-60"
+                  >
+                    <option value="">{!customer ? 'Select a customer first' : custAgreements.length ? 'No agreement' : 'No agreements for this customer'}</option>
+                    {sel && !custAgreements.includes(sel) && <option value={sel.id}>{sel.agreementNumber} (inactive)</option>}
+                    {custAgreements.map(a => {
+                      const l = left(a);
+                      return (
+                        <option key={a.id} value={a.id}>
+                          {a.agreementNumber}{a.startDate || a.endDate ? ` · ${a.startDate || '…'} → ${a.endDate || '…'}` : ''}{l !== null ? ` · ${fmtN(l, 2)} MT left` : ''}
+                        </option>
+                      );
+                    })}
+                  </select>
+                  {sel && (
+                    <div className="text-[10px] opacity-70 leading-relaxed">
+                      Margin <b>{sel.marginCadMt ? `CAD $${fmtN(sel.marginCadMt, 2)}/MT` : '—'}</b> · Ocean Freight <b>{sel.oceanFreightUsdMt ? `USD $${fmtN(sel.oceanFreightUsdMt, 2)}/MT` : '—'}</b> · {(sel.products || []).length} product{(sel.products || []).length === 1 ? '' : 's'}
+                      {selLeft !== null && <> · <b className={selLeft < (config.volumeMt || 0) ? 'text-red-700' : ''}>{fmtN(selLeft, 2)} MT</b> left to book</>}
+                    </div>
+                  )}
+                  {sel && selLeft !== null && (config.volumeMt || 0) > selLeft + 1e-6 && (
+                    <div className="text-[10px] font-bold text-red-700">
+                      This quote's {fmtN(config.volumeMt || 0, 2)} MT is more than agreement {sel.agreementNumber} has left — the contract can't be booked under it.
+                    </div>
+                  )}
+                  {differs && (
+                    <div className="text-[10px] text-amber-700">
+                      The margin or ocean freight has been changed from the agreement's. <button type="button" onClick={() => applyQuoteAgreement(sel!.id)} className="underline decoration-dotted font-bold">Use the agreement's</button>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
             {/* Bulk Product — the quote's base product (Bulk Granulated or
                 Molasses only); saved on the contract it books. */}
             <div className="mt-4 space-y-1">
@@ -21371,6 +21875,9 @@ export default function App() {
               return;
             }
             const byId = new Map(upserts.map(c => [c.id, c]));
+            // Never past an agreement's volume (Increase, Transfer and Merge move volume).
+            const overAgreement = agreementCapBlocker(contracts, [...contracts.map(c => byId.get(c.id) || c), ...upserts.filter(u => !contracts.some(c => c.id === u.id))]);
+            if (overAgreement) { setErrorBox(overAgreement); return; }
             setContracts(prev => [...prev.map(c => byId.get(c.id) || c), ...upserts.filter(u => !prev.some(c => c.id === u.id))]);
             saveNow(COLLECTIONS.contracts, upserts);
             setContractTool(null);
@@ -23488,6 +23995,13 @@ export default function App() {
                         <tr><td className="px-4 py-2 opacity-60 uppercase text-[10px] tracking-widest font-bold">Shipping Terms</td><td className="px-4 py-2 font-bold">{config.shippingTerms || '—'}</td></tr>
                         <tr className="bg-[#F9F9F9]"><td className="px-4 py-2 opacity-60 uppercase text-[10px] tracking-widest font-bold">Payment Terms</td><td className="px-4 py-2 font-bold">{config.paymentTerms || confirmCustomer?.defaultPaymentTerms || '—'}</td></tr>
                         <tr><td className="px-4 py-2 opacity-60 uppercase text-[10px] tracking-widest font-bold">Pallet Type</td><td className="px-4 py-2 font-bold">{config.palletType || '—'}</td></tr>
+                        <tr className="bg-[#F9F9F9]"><td className="px-4 py-2 opacity-60 uppercase text-[10px] tracking-widest font-bold">Agreement</td><td className="px-4 py-2 font-bold">{(() => {
+                          const a = agreements.find(x => x.id === quoteAgreementId);
+                          if (!a) return '—';
+                          const cap = agreementCap(a);
+                          const left = cap > 0 ? cap - agreementContractedVolume(a.id, contracts) : null;
+                          return <>{a.agreementNumber}{left !== null && <span className={`ml-2 font-normal ${left < (config.volumeMt || 0) ? 'text-red-700 font-bold' : 'opacity-60'}`}>{fmtN(left, 2)} MT left</span>}</>;
+                        })()}</td></tr>
                       </tbody>
                     </table>
                   </div>
@@ -26982,6 +27496,43 @@ export default function App() {
                       className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
                     />
                   </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] uppercase font-bold opacity-50">Agreement</label>
+                    {(() => {
+                      // The customer's agreements (plus the one it's on, whatever its state).
+                      const ec = editingContract;
+                      const cust = customers.find(c => c.id === ec.customerNumber || c.customerNumber === ec.customerNumber) || customers.find(c => c.name === ec.customerName);
+                      const mine = agreements.filter(a => (a.active !== false && agreementIsForCustomer(a, cust, ec.customerName)) || a.id === ec.agreementId);
+                      // Left to book for THIS contract: the cap less every other contract on it.
+                      const others = contracts.filter(c => c.id !== ec.id);
+                      const leftFor = (a: Agreement) => { const cap = agreementCap(a); return cap > 0 ? cap - agreementContractedVolume(a.id, others) : null; };
+                      const cur = agreements.find(a => a.id === ec.agreementId);
+                      const curLeft = cur ? leftFor(cur) : null;
+                      return (
+                        <>
+                          <select
+                            value={ec.agreementId || ''}
+                            onChange={(e) => {
+                              const a = agreements.find(x => x.id === e.target.value);
+                              if (a) setEditingContract({ ...ec, agreementId: a.id, agreementNumber: a.agreementNumber });
+                              else { const { agreementId: _id, agreementNumber: _num, ...rest } = ec; setEditingContract(rest as Contract); }
+                            }}
+                            className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
+                          >
+                            <option value="">{mine.length ? 'No agreement' : 'No agreements for this customer'}</option>
+                            {ec.agreementId && !cur && <option value={ec.agreementId}>{ec.agreementNumber || ec.agreementId} (not found)</option>}
+                            {mine.map(a => {
+                              const l = leftFor(a);
+                              return <option key={a.id} value={a.id}>{a.agreementNumber}{a.active === false ? ' (inactive)' : ''}{l !== null ? ` · ${fmtN(l, 2)} MT available` : ''}</option>;
+                            })}
+                          </select>
+                          {cur && curLeft !== null && (ec.contractVolume || 0) > curLeft + 1e-6 && (
+                            <div className="text-[10px] font-bold text-red-700">{fmtN(ec.contractVolume || 0, 2)} MT is more than agreement {cur.agreementNumber} allows for this contract ({fmtN(curLeft, 2)} MT).</div>
+                          )}
+                        </>
+                      );
+                    })()}
+                  </div>
                   {(() => {
                     // Calculated from this menu's pricing fields only (no live
                     // market data). Incomplete build-up → the stored price is kept.
@@ -27486,6 +28037,17 @@ export default function App() {
                       const followers = renamed ? contracts.filter(c => c.id !== saved.id && (c.mergedFrom || []).includes(oldCn)).map(c => ({ ...c, mergedFrom: (c.mergedFrom || []).map(x => (x === oldCn ? newCn : x)) })) : [];
                       const upserts = [saved, ...followers];
                       const byId = new Map(upserts.map(c => [c.id, c]));
+                      // Agreement: the contract's own customer's, and never past its volume.
+                      const agr = saved.agreementId ? agreements.find(a => a.id === saved.agreementId) : undefined;
+                      if (agr && agr.id !== before?.agreementId) {
+                        const cust = customers.find(c => c.id === saved.customerNumber || c.customerNumber === saved.customerNumber) || customers.find(c => c.name === saved.customerName);
+                        if (!agreementIsForCustomer(agr, cust, saved.customerName)) {
+                          setErrorBox(`Agreement ${agr.agreementNumber} is for ${agr.customerName}, not ${saved.customerName}. Pick one of ${saved.customerName}'s agreements (or none).`);
+                          return;
+                        }
+                      }
+                      const overAgreement = agreementCapBlocker(contracts, contracts.map(c => byId.get(c.id) || c));
+                      if (overAgreement) { setErrorBox(overAgreement); return; }
                       setContracts(contracts.map(c => byId.get(c.id) || c));
                       saveNow(COLLECTIONS.contracts, upserts); // durable immediately
                       const moved = renamed ? cascadeContractRename(oldCn, newCn) : null;
@@ -27510,6 +28072,279 @@ export default function App() {
             </motion.div>
           </div>
         )}
+
+        {/* Add / Edit Agreement */}
+        {editingAgreement && (() => {
+          const ea = editingAgreement;
+          const isNew = !agreements.some(a => a.id === ea.id);
+          const booked = contractsUnderAgreement(ea.id, contracts);
+          const contracted = agreementContractedVolume(ea.id, contracts);
+          const cap = agreementCap(ea);
+          const productOptions = buildOrderProductOptions(undefined, { selectableOnly: true });
+          const defaultDiff = (key: string) => {
+            const qa = qaProducts.find(q => q.id === key);
+            return skus.find(x => x.id === (qa?.skuId || key))?.premiumCadMt || 0;
+          };
+          const set = (patch: Partial<Agreement>) => setEditingAgreement({ ...ea, ...patch });
+          const field = 'w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none';
+          const updateProduct = (id: string, patch: Partial<AgreementProduct>) =>
+            set({ products: (ea.products || []).map(p => p.id === id ? { ...p, ...patch } : p) });
+          return (
+          <div className="fixed inset-0 z-[100] flex items-center-safe justify-center p-6 bg-[#141414]/40 backdrop-blur-sm overflow-y-auto">
+            <motion.div
+              initial={{ scale: 0.9, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.9, opacity: 0 }}
+              className="bg-white border border-[#141414] shadow-[4px_4px_0px_0px_rgba(20,20,20,1)] max-w-4xl w-full overflow-hidden max-h-[90vh] overflow-y-auto"
+            >
+              <div className="bg-[#141414] text-[#E4E3E0] p-4 flex justify-between items-center sticky top-0 z-10">
+                <h3 className="text-xs font-bold uppercase tracking-widest">{isNew ? 'Add Agreement' : `Edit Agreement: ${ea.agreementNumber || '(no number)'}`}</h3>
+                <button onClick={() => setEditingAgreement(null)} className="hover:rotate-90 transition-transform">
+                  <X size={20} />
+                </button>
+              </div>
+              <div className="p-6 space-y-4">
+                <div className="grid grid-cols-2 gap-6">
+                  <div className="space-y-1">
+                    <label className="text-[10px] uppercase font-bold opacity-50">Agreement Number</label>
+                    <input type="text" value={ea.agreementNumber} onChange={(e) => set({ agreementNumber: e.target.value })} placeholder="e.g. AGR-00001" className={`${field} placeholder:text-gray-400 placeholder:italic`} />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] uppercase font-bold opacity-50">Customer Name</label>
+                    <select
+                      value={ea.customerId || (ea.customerName ? `__name:${ea.customerName}` : '')}
+                      onChange={(e) => {
+                        const c = customers.find(x => x.id === e.target.value);
+                        if (c) set({ customerId: c.id, customerName: c.name });
+                      }}
+                      className={field}
+                    >
+                      <option value="">Select Customer</option>
+                      {!ea.customerId && ea.customerName && <option value={`__name:${ea.customerName}`}>{ea.customerName}</option>}
+                      {customersSorted.map(c => <option key={c.id} value={c.id}>{c.name}{c.customerNumber ? ` (${c.customerNumber})` : ''}</option>)}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] uppercase font-bold opacity-50">Start Date</label>
+                    <input type="date" value={ea.startDate || ''} onChange={(e) => set({ startDate: e.target.value })} className={field} />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] uppercase font-bold opacity-50">End Date</label>
+                    <input type="date" value={ea.endDate || ''} onChange={(e) => set({ endDate: e.target.value })} className={field} />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] uppercase font-bold opacity-50">Margin (CAD/MT)</label>
+                    <DecimalInput value={ea.marginCadMt || undefined} onValue={(v) => set({ marginCadMt: v ?? 0 })} className={field} />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] uppercase font-bold opacity-50">Ocean Freight (USD/MT)</label>
+                    <DecimalInput value={ea.oceanFreightUsdMt || undefined} onValue={(v) => set({ oceanFreightUsdMt: v === undefined || v < 0 ? 0 : v })} className={field} />
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-6">
+                  <div className="space-y-1">
+                    <label className="text-[10px] uppercase font-bold opacity-50">Original Volume (MT)</label>
+                    <DecimalInput value={ea.originalVolume || undefined} onValue={(v) => set({ originalVolume: v ?? 0 })} className={field} />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] uppercase font-bold opacity-50">Minimum Volume (MT)</label>
+                    <DecimalInput value={ea.minVolume || undefined} onValue={(v) => set({ minVolume: v && v > 0 ? v : undefined })} placeholder="Optional" className={`${field} placeholder:text-gray-400 placeholder:italic`} />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] uppercase font-bold opacity-50">Maximum Volume (MT)</label>
+                    <DecimalInput value={ea.maxVolume || undefined} onValue={(v) => set({ maxVolume: v && v > 0 ? v : undefined })} placeholder="Optional — Original Volume if blank" className={`${field} placeholder:text-gray-400 placeholder:italic`} />
+                  </div>
+                </div>
+                <div className="text-[10px] opacity-60">
+                  Contracts booked under this agreement can total no more than the {ea.maxVolume ? <b>Maximum Volume ({fmtN(ea.maxVolume, 2)} MT)</b> : <b>Original Volume{ea.originalVolume ? ` (${fmtN(ea.originalVolume, 2)} MT)` : ''}</b>}.
+                  {!isNew && <> Booked so far: <b>{fmtN(contracted, 2)} MT</b> on {booked.length} contract{booked.length === 1 ? '' : 's'}{cap > 0 ? <> — <b className={cap - contracted < 0 ? 'text-red-700' : ''}>{fmtN(cap - contracted, 2)} MT</b> left to book</> : null}.</>}
+                </div>
+                <div className="grid grid-cols-2 gap-6">
+                  <div className="space-y-1">
+                    <label className="text-[10px] uppercase font-bold opacity-50">Status</label>
+                    <select value={ea.active === false ? 'inactive' : 'active'} onChange={(e) => set({ active: e.target.value === 'active' })} className={field}>
+                      <option value="active">Active</option>
+                      <option value="inactive">Inactive</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* Products & differentials — added to the Customer Quote when this agreement is picked */}
+                <div className="bg-[#F5F5F5] p-4 border border-[#141414]/10 space-y-3">
+                  <div className="text-[10px] uppercase font-bold opacity-50 border-b border-[#141414]/10 pb-2">Products &amp; Differentials (CAD/MT)</div>
+                  <p className="text-[10px] opacity-50">Picking this agreement on the Customer Quote adds these products with these differentials.</p>
+                  {(ea.products || []).length > 0 && (
+                    <div className="border border-[#141414]/10 overflow-hidden bg-white">
+                      <table className="std-table w-full">
+                        <thead>
+                          <tr className="bg-[#141414] text-[#E4E3E0] text-[10px] uppercase">
+                            <th className="p-2 text-left">Product</th>
+                            <th className="p-2 text-right w-48">Differential (CAD/MT)</th>
+                            <th className="p-2 w-8"></th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(ea.products || []).map(p => (
+                            <tr key={p.id} className="border-t border-[#141414]/10 text-xs">
+                              <td className="p-2">
+                                <select
+                                  value={p.productKey}
+                                  onChange={(e) => {
+                                    const o = productOptions.find(x => x.key === e.target.value);
+                                    if (o) updateProduct(p.id, { productKey: o.key, productName: o.value, productDisplayName: o.label, differentialCadMt: defaultDiff(o.key) });
+                                  }}
+                                  className="w-full bg-white border border-[#141414] p-2 text-xs focus:outline-none"
+                                >
+                                  <option value="">Select product…</option>
+                                  {p.productKey && !productOptions.some(o => o.key === p.productKey) && <option value={p.productKey}>{p.productDisplayName || p.productName}</option>}
+                                  {productOptions.filter(o => o.key === p.productKey || !(ea.products || []).some(x => x.productKey === o.key)).map(o => (
+                                    <option key={o.key} value={o.key}>{o.location ? `${o.label} — ${o.location}` : o.label}</option>
+                                  ))}
+                                </select>
+                              </td>
+                              <td className="p-2 text-right">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  value={Number.isFinite(p.differentialCadMt) ? p.differentialCadMt : 0}
+                                  onChange={(e) => updateProduct(p.id, { differentialCadMt: parseFloat(e.target.value) || 0 })}
+                                  className="w-36 bg-white border border-[#141414] p-2 text-xs font-mono text-right focus:outline-none"
+                                />
+                              </td>
+                              <td className="p-2">
+                                <button onClick={() => set({ products: (ea.products || []).filter(x => x.id !== p.id) })} className="p-0.5 hover:bg-red-500 hover:text-white transition-colors" title="Remove product">
+                                  <X size={12} />
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                  <button
+                    onClick={() => set({ products: [...(ea.products || []), { id: `AP-${Date.now()}-${(ea.products || []).length}`, productKey: '', productName: '', differentialCadMt: 0 }] })}
+                    className="w-full py-2 border border-dashed border-[#141414] text-[10px] font-bold uppercase flex items-center justify-center gap-1.5 hover:bg-[#141414] hover:text-[#E4E3E0] transition-colors bg-white"
+                  >
+                    <Plus size={12} /> Add Product
+                  </button>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[10px] uppercase font-bold opacity-50">Notes</label>
+                  <textarea value={ea.notes || ''} onChange={(e) => set({ notes: e.target.value || undefined })} rows={2} className={`${field} resize-y`} />
+                </div>
+
+                <div className="flex gap-4 pt-4">
+                  <button
+                    onClick={() => saveAgreement(ea)}
+                    className="flex-1 py-4 bg-[#141414] text-[#E4E3E0] font-bold text-xs uppercase hover:bg-opacity-80 transition-colors"
+                  >
+                    {isNew ? 'Create Agreement' : 'Save Changes'}
+                  </button>
+                  <button
+                    onClick={() => setEditingAgreement(null)}
+                    className="flex-1 py-4 border border-[#141414] font-bold text-xs uppercase hover:bg-[#141414] hover:text-[#E4E3E0] transition-colors"
+                  >
+                    Cancel
+                  </button>
+                  {!isNew && (
+                    <button
+                      onClick={() => deleteAgreement(ea)}
+                      disabled={booked.length > 0}
+                      title={booked.length ? 'Contracts are booked under this agreement — inactivate it instead.' : 'Delete this agreement'}
+                      className="px-6 py-4 border border-red-600 text-red-700 font-bold text-xs uppercase hover:bg-red-600 hover:text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-red-700"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </motion.div>
+          </div>
+          );
+        })()}
+
+        {/* Agreements → Volume Contracted: the contracts booked under one agreement */}
+        {agreementContractsPopup && (() => {
+          const a = agreements.find(x => x.id === agreementContractsPopup);
+          if (!a) return null;
+          const mergedAway = mergedAwayContractNumbers(contracts);
+          const list = contractsUnderAgreement(a.id, contracts)
+            .slice()
+            .sort((x, y) => (y.contractDate || y.startDate || '').localeCompare(x.contractDate || x.startDate || ''));
+          const isMergedAway = (c: Contract) => mergedAway.has((c.contractNumber || '').trim());
+          const total = agreementContractedVolume(a.id, contracts, mergedAway);
+          const cap = agreementCap(a);
+          return (
+          <div className="fixed inset-0 z-[700] flex items-center-safe justify-center p-6 bg-[#141414]/60 backdrop-blur-sm overflow-y-auto" onClick={() => setAgreementContractsPopup(null)}>
+            <motion.div
+              initial={{ scale: 0.9, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.9, opacity: 0 }}
+              className="bg-white border border-[#141414] shadow-[12px_12px_0px_0px_rgba(20,20,20,1)] min-w-[700px] max-w-5xl w-full overflow-hidden max-h-[85vh] overflow-y-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="bg-[#141414] text-[#E4E3E0] px-4 py-3 flex justify-between items-center sticky top-0 z-10">
+                <div className="flex items-center gap-3">
+                  <Handshake size={16} className="opacity-70" />
+                  <span className="text-[10px] font-bold uppercase tracking-widest opacity-70">Contracts under Agreement</span>
+                  <span className="text-sm font-bold font-mono">{a.agreementNumber}</span>
+                  <span className="text-xs opacity-70">{a.customerName}</span>
+                </div>
+                <button onClick={() => setAgreementContractsPopup(null)} className="p-1.5 hover:bg-white/20 transition-colors"><X size={16} /></button>
+              </div>
+              {list.length === 0 ? (
+                <div className="p-8 text-center text-xs opacity-50 italic">No contracts are booked under this agreement yet. Book one from the Customer Quote by picking this agreement.</div>
+              ) : (
+                <table className="w-full text-xs">
+                  <thead className="bg-[#F5F5F5] border-b border-[#141414] text-[10px] uppercase tracking-widest">
+                    <tr>
+                      <th className="px-3 py-2 text-left font-bold opacity-70">Contract No.</th>
+                      <th className="px-3 py-2 text-left font-bold opacity-70">Contract Date</th>
+                      <th className="px-3 py-2 text-left font-bold opacity-70">Start</th>
+                      <th className="px-3 py-2 text-left font-bold opacity-70">End</th>
+                      <th className="px-3 py-2 text-left font-bold opacity-70">Product</th>
+                      <th className="px-3 py-2 text-right font-bold opacity-70">Price/MT</th>
+                      <th className="px-3 py-2 text-right font-bold opacity-70">Volume (MT)</th>
+                      <th className="px-3 py-2 text-right font-bold opacity-70">Taken (MT)</th>
+                      <th className="px-3 py-2 text-right font-bold opacity-70">Outstanding (MT)</th>
+                      <th className="px-3 py-2 text-left font-bold opacity-70">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#141414]/10">
+                    {list.map(c => {
+                      const st = contractVolumeStats.get(c.id) || { taken: 0, onOrder: 0, outstanding: c.contractVolume || 0 };
+                      const merged = isMergedAway(c);
+                      return (
+                        <tr key={c.id} className={`hover:bg-blue-50 cursor-pointer transition-colors ${c.active === false ? 'opacity-60' : ''}`} onClick={() => { setSelectedContractDetail(c); setAgreementContractsPopup(null); }}>
+                          <td className="px-3 py-2 font-mono font-bold">{c.contractNumber || '—'}</td>
+                          <td className="px-3 py-2">{c.contractDate || '—'}</td>
+                          <td className="px-3 py-2">{c.startDate || '—'}</td>
+                          <td className="px-3 py-2">{c.endDate || '—'}</td>
+                          <td className="px-3 py-2">{c.skuName || '—'}</td>
+                          <td className="px-3 py-2 text-right font-mono">{c.finalPrice ? `${c.currency ? c.currency + ' ' : ''}$${fmtN(c.finalPrice, 2)}` : '—'}</td>
+                          <td className={`px-3 py-2 text-right font-mono ${merged ? 'line-through opacity-50' : ''}`} title={merged ? 'Merged into another contract — its volume is counted there.' : undefined}>{fmtN(c.contractVolume, 2)}</td>
+                          <td className="px-3 py-2 text-right font-mono">{fmtN(st.taken, 2)}</td>
+                          <td className={`px-3 py-2 text-right font-mono ${st.outstanding < 0 ? 'text-red-700' : ''}`}>{fmtN(st.outstanding, 2)}</td>
+                          <td className="px-3 py-2">{merged ? 'Merged' : c.active !== false ? 'Active' : 'Inactive'}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                  <tfoot className="bg-[#F5F5F5] border-t border-[#141414] font-bold">
+                    <tr>
+                      <td className="px-3 py-2" colSpan={6}>Total ({list.length}){cap > 0 ? <span className="font-normal opacity-70"> · {a.maxVolume ? 'Maximum' : 'Original'} Volume {fmtN(cap, 2)} MT · {fmtN(cap - total, 2)} MT left to book</span> : null}</td>
+                      <td className="px-3 py-2 text-right font-mono">{fmtN(total, 2)}</td>
+                      <td className="px-3 py-2" colSpan={3}></td>
+                    </tr>
+                  </tfoot>
+                </table>
+              )}
+            </motion.div>
+          </div>
+          );
+        })()}
 
         {selectedContractDetail && (
           <div className="fixed inset-0 z-[100] flex items-center-safe justify-center p-4 bg-[#141414]/40 backdrop-blur-sm overflow-y-auto">
@@ -28676,6 +29511,25 @@ export default function App() {
             lineItemToShortform={lineItemToShortform}
             onEdit={() => { const c = customers.find(x => x.id === summaryCustomer.id) || summaryCustomer; setSummaryCustomer(null); setEditingCustomer(c); }}
             onOpenContract={(ct) => { setSummaryCustomer(null); setActivePage('Contracts'); setSelectedContractDetail(ct); }}
+            agreements={agreements}
+            onOpenAgreement={(a) => { setSummaryCustomer(null); setActivePage('Agreements'); setEditingAgreement(a); }}
+            onNewAgreement={() => {
+              const c = summaryCustomer;
+              setSummaryCustomer(null);
+              setActivePage('Agreements');
+              setEditingAgreement({
+                id: `AGR-${Date.now()}`,
+                agreementNumber: nextAgreementNumber(agreements.map(a => a.agreementNumber)),
+                customerId: c?.id || '',
+                customerName: c?.name || '',
+                startDate: '', endDate: '',
+                marginCadMt: c?.defaultMargin || 0,
+                oceanFreightUsdMt: 0,
+                originalVolume: 0,
+                products: [],
+                active: true,
+              });
+            }}
             onBookContract={(q) => bookContractFromQuote(customers.find(x => x.id === summaryCustomer.id) || summaryCustomer, q)}
             onDeleteQuote={(qid) => {
               const c = customers.find(x => x.id === summaryCustomer.id);

@@ -1,13 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import CustomerContractsTable from './CustomerContractsTable';
 import CustomerSalesByMonth, { MonthMatrix, invoiceProductsMt, type InvoiceLineLabel } from './CustomerSalesByMonth';
-import { X, Pencil, Building2, FileText, BarChart3, TrendingUp, Receipt, ExternalLink, Trash2, FileSignature } from 'lucide-react';
-import { Customer, Contract, Invoice, Order, CustomerForecast, FiscalYear, Person, CustomerGroup, SavedQuote } from '../types';
+import { X, Pencil, Building2, FileText, BarChart3, TrendingUp, Receipt, ExternalLink, Trash2, FileSignature, Handshake, Plus } from 'lucide-react';
+import { Customer, Contract, Invoice, Order, CustomerForecast, FiscalYear, Person, CustomerGroup, SavedQuote, Agreement } from '../types';
+import { agreementCap, agreementContractedVolume, agreementIsForCustomer, contractsUnderAgreement, mergedAwayContractNumbers } from '../utils/agreements';
 import { fmtN } from '../utils/fmt';
 import SavedQuoteBreakdown from './SavedQuoteBreakdown';
 import { itasNamesOf, itasNamesLabel } from '../utils/customerItas';
 
-type Tab = 'details' | 'contracts' | 'sales' | 'forecast' | 'quotes';
+type Tab = 'details' | 'contracts' | 'agreements' | 'sales' | 'forecast' | 'quotes';
 
 interface Props {
   customer: Customer;
@@ -24,6 +25,12 @@ interface Props {
   lineItemToShortform?: InvoiceLineLabel;
   onEdit: () => void;
   onOpenContract: (c: Contract) => void;
+  /** Every agreement (the card shows this customer's). */
+  agreements?: Agreement[];
+  /** Open an agreement on the Agreements page (its edit menu). */
+  onOpenAgreement?: (a: Agreement) => void;
+  /** Start a new agreement for this customer. */
+  onNewAgreement?: () => void;
   onDeleteQuote: (quoteId: string) => void;
   /** Open the Customer Quote page pre-filled from this quote. */
   onBookContract?: (quote: SavedQuote) => void;
@@ -54,7 +61,7 @@ const Stat = ({ label, value, sub }: { label: string; value: string; sub?: strin
   </div>
 );
 
-export default function CustomerSummaryModal({ customer, contracts, invoices, orders, customerForecasts, fiscalYears, people, customerGroups, contractStats, toShortform, lineItemToShortform, onEdit, onOpenContract, onDeleteQuote, onBookContract, onClose }: Props) {
+export default function CustomerSummaryModal({ customer, contracts, invoices, orders, customerForecasts, fiscalYears, people, customerGroups, contractStats, toShortform, lineItemToShortform, onEdit, onOpenContract, agreements = [], onOpenAgreement, onNewAgreement, onDeleteQuote, onBookContract, onClose }: Props) {
   const [tab, setTab] = useState<Tab>('details');
   const [openQuoteId, setOpenQuoteId] = useState<string | null>(null);
   const names = useMemo(() => new Set([norm(customer.name), ...itasNamesOf(customer).map(norm)].filter(Boolean)), [customer]);
@@ -144,6 +151,24 @@ export default function CustomerSummaryModal({ customer, contracts, invoices, or
     return Array.from(m.entries()).filter(([, v]) => v.some(x => x)).map(([name, values]) => ({ name, values })).sort((a, b) => a.name.localeCompare(b.name));
   }, [custForecasts, custInvoices, fy, today, customer]);
 
+  // ── Agreements tab ── this customer's agreements and the contracts under each.
+  const custAgreements = useMemo(() => {
+    const mergedAway = mergedAwayContractNumbers(contracts);
+    return agreements
+      .filter(a => agreementIsForCustomer(a, customer))
+      .sort((a, b) => (a.active === false ? 1 : 0) - (b.active === false ? 1 : 0) || (b.startDate || '').localeCompare(a.startDate || ''))
+      .map(a => {
+        const contracted = agreementContractedVolume(a.id, contracts, mergedAway);
+        const cap = agreementCap(a);
+        return { a, contracted, remaining: (a.originalVolume || 0) - contracted, left: cap > 0 ? cap - contracted : null, booked: contractsUnderAgreement(a.id, contracts) };
+      });
+  }, [agreements, contracts, customer]);
+  const agreementSummary = useMemo(() => {
+    const active = custAgreements.filter(x => x.a.active !== false);
+    const sum = (f: (x: typeof active[number]) => number) => active.reduce((s, x) => s + f(x), 0);
+    return { activeCount: active.length, original: sum(x => x.a.originalVolume || 0), contracted: sum(x => x.contracted), remaining: sum(x => x.remaining) };
+  }, [custAgreements]);
+
   const salesperson = people.find(p => p.id === customer.salespersonId);
   const group = customerGroups.find(g => g.id === customer.customerGroupId);
   const corpAddress = [customer.address, [customer.city, customer.province].filter(Boolean).join(', '), customer.postalCode].filter(Boolean);
@@ -151,6 +176,7 @@ export default function CustomerSummaryModal({ customer, contracts, invoices, or
   const TABS: { id: Tab; label: string; icon: React.ReactNode }[] = [
     { id: 'details', label: 'Customer Details', icon: <Building2 size={13} /> },
     { id: 'contracts', label: `Contracts (${custContracts.length})`, icon: <FileText size={13} /> },
+    { id: 'agreements', label: `Agreements (${custAgreements.length})`, icon: <Handshake size={13} /> },
     { id: 'sales', label: 'Sales Data', icon: <BarChart3 size={13} /> },
     { id: 'forecast', label: 'Forecast', icon: <TrendingUp size={13} /> },
     { id: 'quotes', label: `Quotes (${customer.savedQuotes?.length || 0})`, icon: <Receipt size={13} /> },
@@ -274,8 +300,79 @@ export default function CustomerSummaryModal({ customer, contracts, invoices, or
             </>
           )}
 
+          {tab === 'agreements' && (
+            <>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                <Stat label="Active Agreements" value={String(agreementSummary.activeCount)} sub={`${custAgreements.length} total on file`} />
+                <Stat label="Original Volume" value={`${fmt(agreementSummary.original)} MT`} sub="active agreements" />
+                <Stat label="Volume Contracted" value={`${fmt(agreementSummary.contracted)} MT`} sub={agreementSummary.original ? `${Math.round(agreementSummary.contracted / agreementSummary.original * 100)}% of original` : undefined} />
+                <Stat label="Volume Remaining" value={`${fmt(agreementSummary.remaining)} MT`} sub="still to contract" />
+              </div>
+              <div className="bg-white border border-[#141414]">
+                <div className="px-4 py-2.5 border-b border-[#141414]/10 flex items-center justify-between">
+                  <div className="text-[11px] uppercase font-bold tracking-widest">Agreements</div>
+                  {onNewAgreement && (
+                    <button onClick={onNewAgreement} className="flex items-center gap-1.5 px-3 py-1.5 bg-[#141414] text-[#E4E3E0] text-[10px] uppercase font-bold tracking-widest hover:bg-[#333]">
+                      <Plus size={12} /> Add Agreement
+                    </button>
+                  )}
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-gray-50 text-[10px] uppercase tracking-widest">
+                        {['Agreement No.', 'Start', 'End', 'Margin (CAD/MT)', 'Ocean Freight (USD/MT)', 'Original (MT)', 'Min / Max (MT)', 'Contracted (MT)', 'Remaining (MT)', 'Products & Differentials', 'Contracts', 'Status'].map(h => (
+                          <th key={h} className={`px-3 py-2 font-bold opacity-60 border-b border-gray-200 whitespace-nowrap ${/MT\)$/.test(h) ? 'text-right' : 'text-left'}`}>{h}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {custAgreements.length === 0 && (
+                        <tr><td colSpan={12} className="px-4 py-8 text-center text-gray-400">No agreements for this customer.</td></tr>
+                      )}
+                      {custAgreements.map(({ a, contracted, remaining, left, booked }) => (
+                        <tr key={a.id} className={`border-b border-gray-200 hover:bg-gray-50 align-top ${a.active === false ? 'opacity-50' : ''} ${onOpenAgreement ? 'cursor-pointer' : ''}`} onClick={() => onOpenAgreement?.(a)} title={onOpenAgreement ? 'Open this agreement' : undefined}>
+                          <td className="px-3 py-2 font-bold font-mono whitespace-nowrap">{a.agreementNumber || '—'}</td>
+                          <td className="px-3 py-2 whitespace-nowrap">{fmtDate(a.startDate)}</td>
+                          <td className="px-3 py-2 whitespace-nowrap">{fmtDate(a.endDate)}</td>
+                          <td className="px-3 py-2 text-right font-mono">{a.marginCadMt ? `$${fmtN(a.marginCadMt, 2)}` : '—'}</td>
+                          <td className="px-3 py-2 text-right font-mono">{a.oceanFreightUsdMt ? `$${fmtN(a.oceanFreightUsdMt, 2)}` : '—'}</td>
+                          <td className="px-3 py-2 text-right font-mono">{fmt(a.originalVolume || 0)}</td>
+                          <td className="px-3 py-2 text-right font-mono whitespace-nowrap">{a.minVolume ? fmt(a.minVolume) : '—'} / {a.maxVolume ? fmt(a.maxVolume) : '—'}</td>
+                          <td className="px-3 py-2 text-right font-mono font-bold">{fmt(contracted)}</td>
+                          <td className={`px-3 py-2 text-right font-mono font-bold ${remaining < 0 ? 'text-red-700' : ''}`} title={left !== null ? `${fmtN(left, 2)} MT left to book (${a.maxVolume ? 'Maximum' : 'Original'} Volume)` : undefined}>{fmt(remaining)}</td>
+                          <td className="px-3 py-2">
+                            {(a.products || []).length ? (a.products || []).map(p => (
+                              <div key={p.id} className="whitespace-nowrap">{label(p.productDisplayName || p.productName)} <span className="font-mono opacity-60">{(p.differentialCadMt || 0) < 0 ? '−' : '+'}${fmtN(Math.abs(p.differentialCadMt || 0), 2)}</span></div>
+                            )) : <span className="opacity-40">—</span>}
+                          </td>
+                          <td className="px-3 py-2">
+                            {booked.length ? (
+                              <div className="flex flex-wrap gap-1">
+                                {booked.map(c => (
+                                  <button key={c.id} onClick={(e) => { e.stopPropagation(); onOpenContract(c); }}
+                                    className={`font-mono text-[10px] px-1.5 py-0.5 border border-[#141414]/30 hover:bg-[#141414] hover:text-[#E4E3E0] ${c.active === false ? 'opacity-50' : ''}`}
+                                    title={`${c.contractNumber}: ${fmtN(c.contractVolume || 0, 2)} MT${c.active === false ? ' (inactive)' : ''} — open contract`}>
+                                    {c.contractNumber || '—'}
+                                  </button>
+                                ))}
+                              </div>
+                            ) : <span className="opacity-40">None</span>}
+                          </td>
+                          <td className="px-3 py-2">
+                            <span className={`px-2 py-0.5 text-[10px] font-bold uppercase ${a.active !== false ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>{a.active !== false ? 'Active' : 'Inactive'}</span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
+          )}
+
           {tab === 'sales' && (
-            <CustomerSalesByMonth customer={customer} invoices={invoices} label={label} lineLabel={lineItemToShortform} year={salesYear} onYearChange={setSalesYear} />
+            <CustomerSalesByMonth customer={customer} invoices={invoices} label={label} lineLabel={lineItemToShortform} year={salesYear} onYearChange={setSalesYear} orders={orders} />
           )}
 
           {tab === 'quotes' && (

@@ -42,7 +42,7 @@ import { resolveShortForm } from '../utils/namingFormulaResolver';
 import { computeVolumeTaken } from '../utils/contractMatch';
 import { sendGmail } from '../utils/sendEmail';
 import CustomerContractsTable, { isContractActive } from './CustomerContractsTable';
-import CustomerSalesByMonth, { customerSalesRows, type InvoiceLineLabel } from './CustomerSalesByMonth';
+import CustomerSalesByMonth, { customerSalesRows, type InvoiceLineLabel, type ProductGroupOf } from './CustomerSalesByMonth';
 
 // ─── Props ──────────────────────────────────────────────────────────────────
 
@@ -296,6 +296,20 @@ export default function ReportsPage({
   const invoiceLineLabel = useCallback((li: { productKey?: string; productDisplayName?: string; productName: string }) =>
     ((lineItemToShortform ? lineItemToShortform(li) : '') || '').trim() || reportProductLabel(li.productDisplayName || li.productName),
   [lineItemToShortform, reportProductLabel]);
+  // Product group of an invoice line: its catalog link (productKey → QA product
+  // → SKU) first, never a guess from a name like "Bulk" (shared with Molasses);
+  // then the line's display name / the invoice's product through the catalog.
+  const skuById = useMemo(() => new Map(skus.map(s => [s.id, s] as const)), [skus]);
+  const qaById = useMemo(() => new Map(qaProducts.map(q => [q.id, q] as const)), [qaProducts]);
+  const productGroupOf = useCallback<ProductGroupOf>((line, inv) => {
+    if (line?.productKey) {
+      const qa = qaById.get(line.productKey);
+      const g = qa?.productGroup || skuById.get(qa?.skuId || line.productKey)?.productGroup;
+      if (g) return g;
+    }
+    const r = resolveToCatalog(line ? ((line as any).productDisplayName || line.productName) : inv.product);
+    return r?.sku?.productGroup || r?.qa?.productGroup || '';
+  }, [qaById, skuById, resolveToCatalog]);
   /** The invoice table's Product cell for an invoice. */
   const invoiceTableProduct = useCallback((inv: Invoice) => (inv.lineItems?.length
     ? inv.lineItems.map(li => invoiceLineLabel(li)).filter(Boolean).join(', ')
@@ -319,6 +333,8 @@ export default function ReportsPage({
   const [monthSort, setMonthSort] = useState<{ key: string; dir: 'asc' | 'desc' }>({ key: 'total', dir: 'desc' });
   // Customer report — calendar year filter (defaults to the current year).
   const [reportYear, setReportYear] = useState<number>(new Date().getFullYear());
+  // Invoiced Sales by Product table: a row per product, or per product group.
+  const [reportProductsBy, setReportProductsBy] = useState<'product' | 'productGroup'>('product');
   // "Send to Customer" popout for the customer report.
 
   const toggleSort = (setter: React.Dispatch<React.SetStateAction<{ key: string; dir: 'asc' | 'desc' }>>) => (key: string) => {
@@ -1725,6 +1741,16 @@ export default function ReportsPage({
               <option value="customer">Customers</option>
               <option value="group">Customer Group</option>
             </select>
+            <span className="text-[10px] uppercase tracking-widest opacity-60 ml-2">Sales by</span>
+            <select
+              value={reportProductsBy}
+              onChange={(e) => setReportProductsBy(e.target.value as 'product' | 'productGroup')}
+              title="Invoiced Sales table: a row per product, or per product group"
+              className="bg-[#2a2a2a] border border-[#E4E3E0]/20 text-[#E4E3E0] text-xs px-3 py-1.5 outline-none"
+            >
+              <option value="product">Product</option>
+              <option value="productGroup">Product Group</option>
+            </select>
             <span className="text-[10px] uppercase tracking-widest opacity-60 ml-2">{reportViewBy === 'group' ? 'Customer Group' : 'Customer'}</span>
             <select
               value={reportCustomerId}
@@ -1807,6 +1833,9 @@ export default function ReportsPage({
                     year={reportYear}
                     years={reportYears}
                     onYearChange={setReportYear}
+                    groupBy={reportProductsBy}
+                    productGroupOf={productGroupOf}
+                    orders={orders}
                   />
                 ) : null;
               })()}
