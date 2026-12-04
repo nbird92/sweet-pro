@@ -2003,6 +2003,11 @@ export interface InvoiceQtyOverwrite {
   /** Set when the invoice's amount was price × the old quantity: it moves with it. */
   fromAmount?: number;
   toAmount?: number;
+  /** Merged invoices (one load on several contracts): the sheet's QTY lands on
+   *  ONE line; these are the new lines, applied only while the live lines still
+   *  equal `beforeLines` (JSON). */
+  lineItems?: OrderLineItem[];
+  beforeLines?: string;
 }
 
 /** An existing invoice whose PO differs (by numeric value) from the sheet's.
@@ -2132,6 +2137,17 @@ export function parsedRowsToInvoicesConfigured(
     const n = (i.invoiceNumber || '').trim().toUpperCase();
     if (n && !existingInvoiceByNumber.has(n)) existingInvoiceByNumber.set(n, i);
   }
+  // A merged invoice (one load billed on several contracts, folded into one)
+  // answers to every number it absorbed — those rows update ITS lines instead
+  // of re-importing as separate invoices.
+  for (const i of existingInvoices) {
+    for (const mn of i.mergedInvoiceNumbers || []) {
+      const n = (mn || '').trim().toUpperCase();
+      if (n && !existingInvoiceByNumber.has(n)) existingInvoiceByNumber.set(n, i);
+    }
+  }
+  const mergedRowsSeen = new Set<string>();
+  const mergedLineEdits = new Map<string, { inv: Invoice; lines: OrderLineItem[]; before: string }>();
   // Number-LESS existing invoices — e.g. those created in-app by Complete & Bill
   // BEFORE accounting typed an SI number into the sheet — keyed by BOL|numeric-PO
   // (the same key invoiceDedupKey uses; never BOL alone, so split invoices stay
@@ -2298,6 +2314,49 @@ export function parsedRowsToInvoicesConfigured(
       const existingInv = existingInvoiceByNumber.get(invU)
         || (existingInvoiceByBolPo.get(`${(r.bolNumber || '').trim().toUpperCase()}|${poKey(r.poNumber)}`) || []).find(inv => !updatedInvoiceIds.has(inv.id))
         || null;
+      if (existingInv && (existingInv.mergedInvoiceNumbers || []).length) {
+        // Merged invoice: this row is ONE of its lines (matched by the number it
+        // was billed under). Only that line's QTY (MT) follows the sheet — the
+        // header totals are recomputed after the loop; header fields are never
+        // backfilled from a single line's row.
+        const seenKey = `${existingInv.id}|${invU}`;
+        if (mergedRowsSeen.has(seenKey)) {
+          result.skipped.push({ tab: r.tab, bolNumber: r.bolNumber, invoiceNumber: r.invoiceNumber, reason: 'Invoice number already read earlier in this run' });
+          continue;
+        }
+        mergedRowsSeen.add(seenKey);
+        let st = mergedLineEdits.get(existingInv.id);
+        if (!st) {
+          st = { inv: existingInv, lines: [...(existingInv.lineItems || [])], before: JSON.stringify(existingInv.lineItems || []) };
+          mergedLineEdits.set(existingInv.id, st);
+        }
+        const idxs = st.lines.map((li, i) => ((li.sourceInvoiceNumber || '').trim().toUpperCase() === invU ? i : -1)).filter(i => i >= 0);
+        const sheetQty = Math.round(r.quantityMT * 1000) / 1000;
+        const at2 = (n: number) => Math.round(n * 100) / 100;
+        if (idxs.length === 1 && sheetQty > 0) {
+          const li = st.lines[idxs[0]];
+          const curW = Number(li.totalWeight) || 0;
+          if (at2(curW) !== at2(sheetQty)) {
+            const w = li.netWeightPerUnit > 0 ? li.netWeightPerUnit : 1;
+            const ppm = Number(li.mtAmount) || 0;
+            const amountFollows = ppm > 0 && Math.abs((Number(li.lineAmount) || 0) - Math.round(ppm * curW * 100) / 100) <= 0.01;
+            st.lines[idxs[0]] = {
+              ...li,
+              totalWeight: sheetQty,
+              qty: w === 1 ? sheetQty : Math.round((sheetQty / w) * 1000) / 1000,
+              ...(amountFollows ? { lineAmount: Math.round(ppm * sheetQty * 100) / 100 } : {}),
+            };
+            continue;
+          }
+        }
+        result.skipped.push({
+          tab: r.tab, bolNumber: r.bolNumber, invoiceNumber: r.invoiceNumber,
+          reason: idxs.length === 1
+            ? `Merged into ${existingInv.invoiceNumber || 'another invoice'} — its line already matches the sheet`
+            : `Merged into ${existingInv.invoiceNumber || 'another invoice'} — no single line billed as ${r.invoiceNumber}, QTY not updated`,
+        });
+        continue;
+      }
       if (existingInv) {
         if (updatedInvoiceIds.has(existingInv.id)) {
           result.skipped.push({ tab: r.tab, bolNumber: r.bolNumber, invoiceNumber: r.invoiceNumber, reason: 'Existing invoice already updated earlier in this run' });
@@ -2469,6 +2528,26 @@ export function parsedRowsToInvoicesConfigured(
       result.errors.push({ tab: r.tab, rowIdx: r.rowIdx, message: err instanceof Error ? err.message : String(err) });
     }
   }
+  // Merged invoices whose line quantities moved: new header totals, applied as a
+  // QTY overwrite carrying the new lines (only while the live lines are unchanged).
+  for (const st of mergedLineEdits.values()) {
+    if (JSON.stringify(st.lines) === st.before) continue;
+    const inv = st.inv;
+    const toQty = Math.round(st.lines.reduce((s, li) => s + (Number(li.totalWeight) || 0), 0) * 1000) / 1000;
+    const amountsKnown = st.lines.every(li => typeof li.lineAmount === 'number');
+    const toAmount = amountsKnown ? Math.round(st.lines.reduce((s, li) => s + (li.lineAmount || 0), 0) * 100) / 100 : undefined;
+    result.qtyOverwrites!.push({
+      id: inv.id,
+      invoiceNumber: inv.invoiceNumber || '',
+      bolNumber: inv.bolNumber,
+      fromQty: Number(inv.qty) || 0,
+      toQty,
+      ...(toAmount != null ? { fromAmount: Number(inv.amount) || 0, toAmount } : {}),
+      lineItems: st.lines,
+      beforeLines: st.before,
+    });
+    merged.set(inv.id, stripUndefined({ ...inv, qty: toQty, ...(toAmount != null ? { amount: toAmount } : {}), lineItems: st.lines }));
+  }
   result.updatedInvoices = [...merged.values()];
 
   // Invoices the sheet doesn't list: an app invoice whose BOL this sheet bills
@@ -2491,6 +2570,8 @@ export function parsedRowsToInvoicesConfigured(
   for (const inv of existingInvoices) {
     const n = (inv.invoiceNumber || '').trim().toUpperCase();
     if (!n || sheetNumbers.has(n)) continue;
+    // A merged invoice is listed when any number it absorbed is.
+    if ((inv.mergedInvoiceNumbers || []).some(x => sheetNumbers.has((x || '').trim().toUpperCase()))) continue;
     const onBol = sheetNumbersByBol.get(bolKeyOf(invoiceSheetBol(inv)));
     if (!onBol || !onBol.size) continue;
     const sheetInvoiceNumbers = [...onBol];

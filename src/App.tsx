@@ -101,11 +101,13 @@ import {
   contractNumberFromSplit,
   matchesContractByNumberOrSplit,
   invoiceMatchesContract,
+  invoiceContractQtys,
+  invoiceQtyForContract,
   isTempContractNumber,
   nextTempContractNumber,
 } from './utils/contractMatch';
 import { poKey, samePoNumber } from './utils/poNumber';
-import { bolKeyOf, invoiceSheetBol, nextUniqueBol, planDuplicateBolFix, type DuplicateBolGroup } from './utils/invoiceBol';
+import { bolKeyOf, buildMergedInvoice, invoiceSheetBol, nextUniqueBol, planDuplicateBolFix, type DuplicateBolGroup } from './utils/invoiceBol';
 import { sameLotCode, cleanLotCode, cleanLotCodeList, dedupeLotCodes, lotKey } from './utils/lotCode';
 const SalesForecastPage = lazy(() => import('./components/SalesForecastPage'));
 const HamiltonScheduleSyncModal = lazy(() => import('./components/HamiltonScheduleSyncModal'));
@@ -11390,7 +11392,10 @@ export default function App() {
         if (!q) return inv;
         const live = Number(inv.qty) || 0;
         if (Math.abs(live - q.toQty) <= 0.0005 || Math.abs(live - q.fromQty) > 0.0005) return inv;
-        const fixed: Invoice = { ...inv, qty: q.toQty };
+        // Merged invoice: the new lines go in too — only while its lines are
+        // still exactly what the importer read.
+        if (q.lineItems && JSON.stringify(inv.lineItems || []) !== q.beforeLines) return inv;
+        const fixed: Invoice = { ...inv, qty: q.toQty, ...(q.lineItems ? { lineItems: q.lineItems } : {}) };
         if (q.toAmount != null && Math.abs((Number(inv.amount) || 0) - (q.fromAmount || 0)) <= 0.01) fixed.amount = q.toAmount;
         qtyOverwrittenCount++;
         const at = changedDocs.findIndex(d => d.id === inv.id);
@@ -11459,7 +11464,11 @@ export default function App() {
     // of a Sync All run), and a re-import mints a fresh id, so the same invoice was
     // being appended twice. Re-check here. For number-less invoices fall back to
     // BOL|numericPO. NEVER dedup on BOL alone — split invoices share a BOL.
-    const seen = new Set(afterUpdates.map(invoiceDedupKey).filter(Boolean));
+    // A merged invoice also covers every number it absorbed.
+    const seen = new Set([
+      ...afterUpdates.map(invoiceDedupKey),
+      ...afterUpdates.flatMap(i => (i.mergedInvoiceNumbers || []).map(n => `NUM:${(n || '').trim().toUpperCase()}`)),
+    ].filter(k => k && k !== 'NUM:'));
     const freshNew: Invoice[] = [];
     for (const inv of preview.newInvoices) {
       const num = (inv.invoiceNumber || '').trim().toUpperCase();
@@ -11933,22 +11942,28 @@ export default function App() {
     };
     const bol = group(i => (i.bolNumber || '').trim().toUpperCase());
     const po = group(i => ((i.po || '').trim() ? poKey(i.po) : ''));
-    // Invoices "Fix Duplicate BOLs" would rename: every member of a shared-BOL
-    // set but the one that keeps it.
-    const bolRenameCount = bol.size - new Set(bol.values()).size;
-    return { bol, po, count: new Set([...bol.keys(), ...po.keys()]).size, bolRenameCount };
+    // Shared-BOL sets "Fix Duplicate BOLs" has to sort out.
+    const bolSetCount = new Set(bol.values()).size;
+    return { bol, po, count: new Set([...bol.keys(), ...po.keys()]).size, bolSetCount };
   }, [invoices]);
 
   // ── Fix Duplicate BOLs ────────────────────────────────────────────────────
   // BOLs are assigned internally, so the sheets reuse them across invoices.
-  // Invoice + PO numbers can't change; the BOL can. Each shared-BOL set keeps
-  // the BOL on one invoice and gives the others "<BOL>-2", "-3", … with the
-  // sheet's BOL kept in sourceBolNumber, which every sync matches on, so the
-  // unique BOLs are never reverted (see utils/invoiceBol.ts). Preview first —
-  // the user can pick which invoice keeps the BOL and untick any row.
+  // Invoice + PO numbers can't change; the BOL can. In each shared-BOL set:
+  //  • invoices with the same PO + customer are ONE load billed on several
+  //    contracts → merged into one invoice (a line per contract / split; the
+  //    lowest invoice number is kept, the others stay on it as
+  //    mergedInvoiceNumbers and the merged-away records are deleted);
+  //  • if several invoices are still on the BOL, one keeps it and the others
+  //    get "<BOL>-2", "-3", … with the sheet's BOL kept in sourceBolNumber.
+  // Every sync matches on the sheet BOL / absorbed numbers, so neither is ever
+  // reverted (see utils/invoiceBol.ts). Preview first — the user can pick which
+  // invoice keeps the BOL, untick a merge (its invoices are then separate
+  // loads) and untick any rename.
   const [bolFixOpen, setBolFixOpen] = useState(false);
   const [bolFixKeepers, setBolFixKeepers] = useState<Record<string, string>>({});
   const [bolFixSkip, setBolFixSkip] = useState<Set<string>>(() => new Set());
+  const [bolFixMergeSkip, setBolFixMergeSkip] = useState<Set<string>>(() => new Set());
   const bolFixPlan = useMemo<DuplicateBolGroup[]>(() => {
     if (!bolFixOpen) return [];
     const holders = [
@@ -11956,38 +11971,62 @@ export default function App() {
       ...hamiltonShipments.map(s => ({ bol: s.bol, po: s.po, customer: s.customer })),
       ...vancouverShipments.map(s => ({ bol: s.bol, po: s.po, customer: s.customer })),
     ];
-    return planDuplicateBolFix(invoices, holders, holders.map(h => h.bol || ''), bolFixKeepers);
-  }, [bolFixOpen, invoices, orders, hamiltonShipments, vancouverShipments, bolFixKeepers]);
-  const openBolFix = () => { setBolFixKeepers({}); setBolFixSkip(new Set()); setBolFixOpen(true); };
+    return planDuplicateBolFix(invoices, holders, holders.map(h => h.bol || ''), bolFixKeepers, bolFixMergeSkip);
+  }, [bolFixOpen, invoices, orders, hamiltonShipments, vancouverShipments, bolFixKeepers, bolFixMergeSkip]);
+  const openBolFix = () => { setBolFixKeepers({}); setBolFixSkip(new Set()); setBolFixMergeSkip(new Set()); setBolFixOpen(true); };
   const applyBolFix = () => {
+    const merges = bolFixPlan.flatMap(g => g.merges.filter(m => !m.skipped));
     const changes = bolFixPlan.flatMap(g => g.rows
       .filter(r => r.newBol && !bolFixSkip.has(r.invoice.id))
       .map(r => ({ id: r.invoice.id, invoiceNumber: r.invoice.invoiceNumber || r.invoice.id, from: (r.invoice.bolNumber || '').trim(), to: r.newBol as string })));
-    if (!changes.length) return;
-    const sample = changes.slice(0, 8).map(c => `• ${c.invoiceNumber}: ${c.from} → ${c.to}`).join('\n');
-    if (!window.confirm(
-      `Give ${changes.length.toLocaleString()} invoice${changes.length === 1 ? '' : 's'} a unique BOL?\n\n${sample}${changes.length > 8 ? `\n• … and ${changes.length - 8} more` : ''}\n\n`
-      + `Each keeps the sheet's BOL as "Sheet BOL", so syncs keep matching it and never change the new BOL back. Invoice and PO numbers are not touched.`,
-    )) return;
-    const byId = new Map<string, { from: string; to: string }>(changes.map(c => [c.id, { from: c.from, to: c.to }]));
-    // Only while the live invoice still holds the BOL the preview showed — an
-    // edit or sync that landed since is never overwritten.
-    const renamed: Invoice[] = [];
-    for (const inv of invoicesRef.current) {
-      const c = byId.get(inv.id);
-      if (!c || (inv.bolNumber || '').trim() !== c.from) continue;
-      renamed.push({ ...inv, bolNumber: c.to, sourceBolNumber: (inv.sourceBolNumber || '').trim() || c.from });
+    if (!changes.length && !merges.length) return;
+    const mergedAwayCount = merges.reduce((s, m) => s + m.members.length - 1, 0);
+    const mergeSample = merges.slice(0, 6).map(m => `• ${m.members.map(x => x.invoiceNumber || x.id).join(' + ')} → ${m.merged.invoiceNumber} (BOL ${m.merged.bolNumber}, ${m.members.length} lines)`).join('\n');
+    const renameSample = changes.slice(0, 6).map(c => `• ${c.invoiceNumber}: ${c.from} → ${c.to}`).join('\n');
+    const parts: string[] = [];
+    if (merges.length) parts.push(`MERGE ${merges.length} load${merges.length === 1 ? '' : 's'} billed on several contracts — ${merges.reduce((s, m) => s + m.members.length, 0)} invoices become ${merges.length}:\n${mergeSample}${merges.length > 6 ? `\n• … and ${merges.length - 6} more` : ''}\nThe lowest invoice number is kept; the others stay on the merged invoice (searchable, and syncs match them). ${mergedAwayCount} separate invoice record${mergedAwayCount === 1 ? ' is' : 's are'} deleted — this can't be undone.`);
+    if (changes.length) parts.push(`UNIQUE BOL for ${changes.length.toLocaleString()} invoice${changes.length === 1 ? '' : 's'}:\n${renameSample}${changes.length > 6 ? `\n• … and ${changes.length - 6} more` : ''}\nEach keeps the sheet's BOL as "Sheet BOL", so syncs keep matching it and never change the new BOL back.`);
+    if (!window.confirm(`${parts.join('\n\n')}\n\nInvoice and PO numbers are not changed. Continue?`)) return;
+
+    const liveById = new Map<string, Invoice>(invoicesRef.current.map(i => [i.id, i]));
+    const upserts = new Map<string, Invoice>();
+    const deleteIds: string[] = [];
+    let mergedCount = 0;
+    // Merges — rebuilt from the LIVE records; skipped if any is gone or has
+    // moved off the BOL since the preview.
+    for (const m of merges) {
+      const live = m.members.map(x => liveById.get(x.id));
+      const bolK = bolKeyOf(m.members[0].bolNumber);
+      if (live.some(x => !x || bolKeyOf(x.bolNumber) !== bolK)) continue;
+      const merged = buildMergedInvoice(live as Invoice[]);
+      upserts.set(merged.id, merged);
+      for (const x of live as Invoice[]) if (x.id !== merged.id) deleteIds.push(x.id);
+      mergedCount++;
     }
-    if (!renamed.length) { setBolFixOpen(false); return; }
-    const renamedById = new Map(renamed.map(r => [r.id, r] as const));
-    setInvoices(prev => prev.map(inv => {
-      const r = renamedById.get(inv.id);
-      return r && (inv.bolNumber || '').trim() === byId.get(inv.id)!.from ? r : inv;
-    }));
-    saveNow(COLLECTIONS.invoices, renamed);
-    console.log(`%c[invoices] gave ${renamed.length} invoice(s) a unique BOL: ${renamed.slice(0, 20).map(r => `${r.invoiceNumber || r.id} ${r.sourceBolNumber}→${r.bolNumber}`).join(', ')}`, 'color:#0a7');
+    // Renames — only while the invoice still holds the BOL the preview showed.
+    let renamedCount = 0;
+    for (const c of changes) {
+      const cur = upserts.get(c.id) || liveById.get(c.id);
+      if (!cur || (cur.bolNumber || '').trim() !== c.from) continue;
+      upserts.set(c.id, { ...cur, bolNumber: c.to, sourceBolNumber: (cur.sourceBolNumber || '').trim() || c.from });
+      renamedCount++;
+    }
+    if (!upserts.size) { setBolFixOpen(false); return; }
+    const deleteSet = new Set(deleteIds);
+    setInvoices(prev => prev.filter(inv => !deleteSet.has(inv.id)).map(inv => upserts.get(inv.id) || inv));
+    saveNow(COLLECTIONS.invoices, [...upserts.values()]);
+    if (deleteIds.length) {
+      recordUserDeletes(COLLECTIONS.invoices, deleteIds);
+      deleteDocs(COLLECTIONS.invoices, deleteIds).catch(e => console.error('[invoices] merge delete failed — will retry via autosave:', e));
+    }
+    console.log(`%c[invoices] Fix Duplicate BOLs: ${mergedCount} merged (${deleteIds.length} records folded in), ${renamedCount} given a unique BOL`, 'color:#0a7');
     setBolFixOpen(false);
-    setSuccessBox(`Gave ${renamed.length.toLocaleString()} invoice${renamed.length === 1 ? '' : 's'} a unique BOL.${renamed.length < changes.length ? ` ${changes.length - renamed.length} skipped — their BOL changed since the preview.` : ''}`);
+    const skippedNote = (merges.length - mergedCount) + (changes.length - renamedCount);
+    setSuccessBox([
+      mergedCount ? `Merged ${mergedCount} load${mergedCount === 1 ? '' : 's'} billed on several contracts into one invoice each.` : '',
+      renamedCount ? `Gave ${renamedCount.toLocaleString()} invoice${renamedCount === 1 ? '' : 's'} a unique BOL.` : '',
+      skippedNote ? `${skippedNote} skipped — changed since the preview.` : '',
+    ].filter(Boolean).join(' '));
   };
   const ORDER_PAGE_SIZE = 200;
   const [orderVisibleCount, setOrderVisibleCount] = useState(ORDER_PAGE_SIZE);
@@ -14045,12 +14084,10 @@ export default function App() {
     for (const inv of invoices) {
       if (inv.status === 'Cancelled') continue;
       // DISTINCT contract numbers — an invoice naming the same contract twice
-      // (e.g. on both the header and a line item) must count once, exactly as the
-      // old per-contract `invoiceMatchesContract` boolean did.
-      const cns = new Set<string>(parts(inv.contractNumber));
-      if (inv.splitNo) { const p = contractNumberFromSplit(inv.splitNo); if (p) cns.add(p); }
-      for (const li of inv.lineItems || []) for (const p of parts(li.contractNumber)) cns.add(p);
-      for (const cn of cns) add(takenByCn, cn, inv.qty || 0);
+      // (e.g. on both the header and a line item) counts once. A merged invoice
+      // (one load on several contracts) gives each contract only its lines' MT.
+      // Same rule as the Reports page: contractMatch.invoiceContractQtys.
+      for (const [cn, mt] of invoiceContractQtys(inv)) add(takenByCn, cn, mt);
     }
 
     // Contract-independent, so built once.
@@ -15748,7 +15785,7 @@ export default function App() {
         [keys[idx], keys[j]] = [keys[j], keys[idx]];
         columnOrderStore.set(INV_COLS_KEY, keys);
       };
-      let filteredInvoices = getSortedAndFilteredData<Invoice>(invoices, ['invoiceNumber', 'bolNumber', 'customer', 'product', 'po', 'status']);
+      let filteredInvoices = getSortedAndFilteredData<Invoice>(invoices, ['invoiceNumber', 'mergedInvoiceNumbers', 'bolNumber', 'sourceBolNumber', 'customer', 'product', 'po', 'status']);
       // Default order (no column sort chosen): newest invoice date first.
       if (!sortConfig) {
         filteredInvoices = [...filteredInvoices].sort((a, b) =>
@@ -15876,14 +15913,14 @@ export default function App() {
             >
               <Copy size={12} /> Duplicates ({invoiceDuplicates.count.toLocaleString()})
             </button>
-            {invoiceDuplicates.bolRenameCount > 0 && (
+            {invoiceDuplicates.bolSetCount > 0 && (
               <button
                 type="button"
                 onClick={openBolFix}
                 className="flex items-center gap-1.5 px-3 py-2 bg-white border border-[#141414] text-[10px] font-bold uppercase hover:bg-[#F5F5F5] transition-colors whitespace-nowrap"
-                title={'Give every invoice that shares a BOL a unique one: one invoice keeps the BOL, the others get "<BOL>-2", "-3", … The sheet\'s BOL is kept on each, so syncs never change it back. Shows a preview first.'}
+                title={'Sort out every BOL that is on more than one invoice: invoices with the same BOL and PO (one load on several contracts) are merged into one invoice; otherwise one invoice keeps the BOL and the others get "<BOL>-2", "-3", … (the sheet\'s BOL kept on each, so syncs never change it back). Shows a preview first.'}
               >
-                <Sparkles size={12} /> Fix Duplicate BOLs ({invoiceDuplicates.bolRenameCount.toLocaleString()})
+                <Sparkles size={12} /> Fix Duplicate BOLs ({invoiceDuplicates.bolSetCount.toLocaleString()})
               </button>
             )}
             <div className="relative">
@@ -16093,6 +16130,11 @@ export default function App() {
                           placeholder="—"
                           className="bg-transparent w-full focus:outline-none focus:bg-[#F5F5F5] px-1 -mx-1"
                         />
+                        {(i.mergedInvoiceNumbers || []).length > 0 && (
+                          <div className="text-[9px] opacity-60 whitespace-nowrap" title={`One load billed on several contracts — merged into this invoice: ${(i.mergedInvoiceNumbers || []).join(', ')}`}>
+                            + {(i.mergedInvoiceNumbers || []).join(', ')}
+                          </div>
+                        )}
                       </td>
                           ),
                           bolNumber: (() => {
@@ -21751,6 +21793,9 @@ export default function App() {
                       </div>
                       <div className="divide-y divide-[#141414]/10">
                         <Group title="References">
+                          {(inv.mergedInvoiceNumbers || []).length > 0 && (
+                            <Field label="Also Billed As" value={(inv.mergedInvoiceNumbers || []).join(', ')} mono />
+                          )}
                           <Field label="BOL Number" value={inv.bolNumber} mono />
                           {(inv.sourceBolNumber || '').trim() && inv.sourceBolNumber !== inv.bolNumber && (
                             <Field label="Sheet BOL" value={inv.sourceBolNumber} mono />
@@ -24728,6 +24773,10 @@ export default function App() {
         {bolFixOpen && (() => {
           const renameRows = bolFixPlan.flatMap(g => g.rows.filter(r => r.newBol));
           const ticked = renameRows.filter(r => !bolFixSkip.has(r.invoice.id)).length;
+          const allMerges = bolFixPlan.flatMap(g => g.merges);
+          const mergesOn = allMerges.filter(m => !m.skipped).length;
+          const money = (n: number) => `$${(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+          const toggleMerge = (key: string) => setBolFixMergeSkip(prev => { const n = new Set(prev); if (n.has(key)) n.delete(key); else n.add(key); return n; });
           return (
             <div className="fixed inset-0 z-[500] flex items-center-safe justify-center p-6 bg-[#141414]/80 backdrop-blur-md overflow-y-auto" onClick={() => setBolFixOpen(false)}>
               <motion.div
@@ -24742,9 +24791,9 @@ export default function App() {
                 </div>
                 <div className="p-6 space-y-4 max-h-[75vh] overflow-y-auto">
                   <div className="text-xs space-y-1.5">
-                    <p><b>{bolFixPlan.length.toLocaleString()}</b> BOL{bolFixPlan.length === 1 ? ' is' : 's are'} on more than one invoice. One invoice in each set keeps the BOL; the others get a unique <span className="font-mono">BOL-2</span>, <span className="font-mono">-3</span>, … Invoice and PO numbers are not changed.</p>
-                    <p className="opacity-70">The sheet's BOL stays on each renamed invoice as "Sheet BOL". Syncs match on it, so they keep updating these invoices and never change the new BOL back. New invoices a sync imports onto a BOL that's already used get a unique one the same way.</p>
-                    <p className="opacity-70">Which invoice keeps the BOL: the one whose PO (else customer) matches the order or scheduled shipment on that BOL, else the one billed first. Pick another with the <b>Keeps</b> button, or untick a row to leave it as it is.</p>
+                    <p><b>{bolFixPlan.length.toLocaleString()}</b> BOL{bolFixPlan.length === 1 ? ' is' : 's are'} on more than one invoice. Invoice and PO numbers are never changed.</p>
+                    <p><b>Merge ({mergesOn} of {allMerges.length})</b> — invoices with the same BOL, PO and customer are one load billed on several contracts. They become one invoice with a line per contract (its contract, split, price and quantity). The lowest invoice number is kept; the others stay on the merged invoice, stay searchable, and syncs keep updating their lines. Untick a merge to treat its invoices as separate loads instead.</p>
+                    <p><b>Unique BOL ({ticked} of {renameRows.length})</b> — otherwise one invoice keeps the BOL and the others get <span className="font-mono">BOL-2</span>, <span className="font-mono">-3</span>, … The sheet's BOL stays on each as "Sheet BOL"; syncs match on it and never change the new BOL back. The one that keeps it: PO (else customer) matches the order or scheduled shipment on that BOL, else billed first — pick another with <b>Keeps</b>, or untick a row to leave it.</p>
                   </div>
                   {bolFixPlan.length === 0 ? (
                     <div className="text-xs italic opacity-60">No invoices share a BOL.</div>
@@ -24759,7 +24808,7 @@ export default function App() {
                                 type="checkbox"
                                 checked={ticked === renameRows.length && renameRows.length > 0}
                                 onChange={(e) => setBolFixSkip(e.target.checked ? new Set() : new Set(renameRows.map(r => r.invoice.id)))}
-                                title="Tick / untick every rename"
+                                title="Tick / untick every unique-BOL rename"
                               />
                             </th>
                             <th className="p-2 text-left font-bold">Invoice #</th>
@@ -24776,10 +24825,49 @@ export default function App() {
                             <React.Fragment key={g.bol}>
                               <tr className="bg-amber-50 border-t border-[#141414]/20">
                                 <td colSpan={9} className="p-2 text-[10px] uppercase font-bold tracking-wide">
-                                  BOL <span className="font-mono">{g.bol}</span> · {g.rows.length} invoices <span className="normal-case font-normal opacity-60">— kept by {g.rows[0].invoice.invoiceNumber || 'the first'} ({g.keeperReason})</span>
+                                  BOL <span className="font-mono">{g.bol}</span>
+                                  {g.rows.length > 1
+                                    ? <> · {g.rows.length} invoices <span className="normal-case font-normal opacity-60">— kept by {g.rows[0].invoice.invoiceNumber || 'the first'} ({g.keeperReason})</span></>
+                                    : <span className="normal-case font-normal opacity-60"> — one load, merged</span>}
                                 </td>
                               </tr>
-                              {g.rows.map(r => {
+                              {g.merges.map(m => (
+                                <tr key={`merge-${m.key}`} className={`border-b border-[#141414]/5 ${m.skipped ? 'bg-white' : 'bg-sky-50/60'}`}>
+                                  <td className="p-2 align-top text-[9px] font-bold uppercase text-sky-800">Merge</td>
+                                  <td className="p-2 align-top">
+                                    <input
+                                      type="checkbox"
+                                      checked={!m.skipped}
+                                      onChange={() => toggleMerge(m.key)}
+                                      title={m.skipped ? 'Separate loads — tick to merge them into one invoice' : 'Untick if these are separate loads (they then get unique BOLs instead)'}
+                                    />
+                                  </td>
+                                  <td colSpan={7} className="p-2">
+                                    <div className={m.skipped ? 'opacity-50' : ''}>
+                                      <div className="font-bold">
+                                        {m.members.map(x => x.invoiceNumber || '—').join(' + ')} → <span className="font-mono">{m.merged.invoiceNumber}</span>
+                                        <span className="font-normal opacity-60"> · {m.merged.customer} · PO {m.merged.po || '—'} · {fmtN(m.merged.qty || 0, 2)} MT · {money(m.merged.amount)}</span>
+                                        {m.skipped && <span className="ml-2 text-[9px] uppercase font-bold text-amber-700">not merged — treated as separate loads</span>}
+                                      </div>
+                                      <table className="mt-1 text-[11px] w-full max-w-3xl">
+                                        <tbody>
+                                          {(m.merged.lineItems || []).map(li => (
+                                            <tr key={li.id} className="border-t border-[#141414]/5">
+                                              <td className="py-0.5 pr-3 font-mono whitespace-nowrap">{li.sourceInvoiceNumber || '—'}</td>
+                                              <td className="py-0.5 pr-3">{lineItemToShortform(li) || li.productName}</td>
+                                              <td className="py-0.5 pr-3 font-mono whitespace-nowrap">{li.contractNumber || '—'}{li.splitNo ? ` · split ${li.splitNo}` : ''}</td>
+                                              <td className="py-0.5 pr-3 text-right font-mono whitespace-nowrap">{fmtN(li.totalWeight || 0, 3)} MT</td>
+                                              <td className="py-0.5 pr-3 text-right font-mono whitespace-nowrap">{li.mtAmount ? `${money(li.mtAmount)}/MT` : '—'}</td>
+                                              <td className="py-0.5 text-right font-mono whitespace-nowrap">{money(li.lineAmount || 0)}</td>
+                                            </tr>
+                                          ))}
+                                        </tbody>
+                                      </table>
+                                    </div>
+                                  </td>
+                                </tr>
+                              ))}
+                              {g.rows.length > 1 && g.rows.map(r => {
                                 const inv = r.invoice;
                                 const isKeeper = !r.newBol;
                                 const skip = bolFixSkip.has(inv.id);
@@ -24810,7 +24898,10 @@ export default function App() {
                                         />
                                       )}
                                     </td>
-                                    <td className="p-2 font-mono font-bold">{inv.invoiceNumber || '—'}</td>
+                                    <td className="p-2 font-mono font-bold whitespace-nowrap">
+                                      {inv.invoiceNumber || '—'}
+                                      {r.merge && <span className="ml-1 text-[9px] font-bold text-sky-800" title={`Merged: ${r.merge.members.map(x => x.invoiceNumber).join(' + ')}`}>+{r.merge.members.length - 1}</span>}
+                                    </td>
                                     <td className="p-2">{inv.customer || '—'}</td>
                                     <td className="p-2 whitespace-nowrap">{inv.date || '—'}</td>
                                     <td className="p-2 font-mono">{inv.po || '—'}</td>
@@ -24834,11 +24925,11 @@ export default function App() {
                 <div className="bg-[#F5F5F5] border-t border-[#141414] px-6 py-4 flex items-center justify-between">
                   <button onClick={() => setBolFixOpen(false)} className="px-4 py-2 border border-[#141414] text-[11px] font-bold uppercase hover:bg-white">Cancel</button>
                   <button
-                    disabled={ticked === 0}
+                    disabled={ticked === 0 && mergesOn === 0}
                     onClick={applyBolFix}
                     className="px-4 py-2 bg-[#141414] text-[#E4E3E0] text-[11px] font-bold uppercase hover:opacity-80 disabled:opacity-40"
                   >
-                    Give {ticked.toLocaleString()} Invoice{ticked === 1 ? '' : 's'} a Unique BOL
+                    {[mergesOn ? `Merge ${mergesOn}` : '', ticked ? `Unique BOL for ${ticked.toLocaleString()}` : ''].filter(Boolean).join(' + ') || 'Nothing selected'}
                   </button>
                 </div>
               </motion.div>
@@ -30023,8 +30114,15 @@ export default function App() {
                   if (contractInvoices.length === 0) {
                     return <div className="p-8 text-center text-xs opacity-50 italic">No invoices on this contract.</div>;
                   }
-                  const invQty = contractInvoices.reduce((s, inv) => s + (inv.qty || 0), 0);
-                  const invAmount = contractInvoices.reduce((s, inv) => s + effectiveInvoiceAmount(inv), 0);
+                  const invQty = contractInvoices.reduce((s, inv) => s + invoiceQtyForContract(inv, popupContract), 0);
+                  // A merged invoice (one load on several contracts) shows only this
+                  // contract's lines — qty and amount.
+                  const amountForContract = (inv: Invoice): number => {
+                    if (!(inv.mergedInvoiceNumbers || []).length) return effectiveInvoiceAmount(inv);
+                    return (inv.lineItems || []).filter(li => invoiceMatchesContract({ ...inv, mergedInvoiceNumbers: inv.mergedInvoiceNumbers, lineItems: [li] }, popupContract))
+                      .reduce((s, li) => s + (li.lineAmount || 0), 0);
+                  };
+                  const invAmount = contractInvoices.reduce((s, inv) => s + amountForContract(inv), 0);
                   return (
                     <table className="w-full text-xs">
                       <thead className="bg-[#F5F5F5] border-b border-[#141414] text-[10px] uppercase tracking-widest">
@@ -30049,8 +30147,8 @@ export default function App() {
                             <td className="px-3 py-2">{inv.product}</td>
                             <td className="px-3 py-2">{inv.po}</td>
                             <td className="px-3 py-2">{inv.date}</td>
-                            <td className="px-3 py-2 text-right font-mono">{fmtN((inv.qty || 0), 2)}</td>
-                            <td className="px-3 py-2 text-right font-mono">${effectiveInvoiceAmount(inv).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                            <td className="px-3 py-2 text-right font-mono">{fmtN(invoiceQtyForContract(inv, popupContract), 2)}</td>
+                            <td className="px-3 py-2 text-right font-mono">${amountForContract(inv).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                             <td className="px-3 py-2">{inv.status}</td>
                           </tr>
                         ))}
@@ -30080,7 +30178,7 @@ export default function App() {
                 // when the order itself doesn't carry the link.
                 const invoiceMatchedBols = new Set(
                   invoices
-                    .filter(inv => inv.status !== 'Cancelled' && matchesContractByNumberOrSplit(inv.contractNumber, inv.splitNo, popupContract))
+                    .filter(inv => inv.status !== 'Cancelled' && invoiceMatchesContract(inv, popupContract))
                     .map(inv => inv.bolNumber)
                     .filter(Boolean) as string[]
                 );

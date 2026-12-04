@@ -615,6 +615,11 @@ export interface Invoice {
    *  invoice already holds the sheet's. Syncs match on this one, so the unique
    *  BOL is never reverted and links behave as before. See utils/invoiceBol.ts. */
   sourceBolNumber?: string;
+  /** The OTHER invoice numbers folded into this one: a single load billed on
+   *  several contracts (same BOL + PO) was merged into one invoice with a line
+   *  per contract. Each line's sourceInvoiceNumber says which number it was.
+   *  Syncs match these numbers to this invoice. See utils/invoiceBol.ts. */
+  mergedInvoiceNumbers?: string[];
   customer: string;
   product: string;
   po: string;
@@ -683,6 +688,10 @@ export interface OrderLineItem {
   unitAmount?: number;
   mtAmount?: number;
   lineAmount?: number;
+  /** Merged invoices only: this line's split number and the invoice number it
+   *  was billed under before the merge (the sync updates its qty by that number). */
+  splitNo?: string;
+  sourceInvoiceNumber?: string;
 }
 
 export interface Order {

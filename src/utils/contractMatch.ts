@@ -36,11 +36,40 @@ export function matchesContractByNumberOrSplit(
  *    3. a line item's contractNumber (also possibly comma-joined). */
 export function invoiceMatchesContract(inv: Invoice, contractNumber: string): boolean {
   if (!contractNumber) return false;
-  const parts = (s: string | undefined) => (s || '').split(',').map(x => x.trim()).filter(Boolean);
-  if (parts(inv.contractNumber).includes(contractNumber)) return true;
-  if (inv.splitNo && contractNumberFromSplit(inv.splitNo) === contractNumber) return true;
-  if ((inv.lineItems || []).some(li => parts(li.contractNumber).includes(contractNumber))) return true;
-  return false;
+  return invoiceContractQtys(inv).has(contractNumber);
+}
+
+const listParts = (s: string | undefined) => (s || '').split(',').map(x => x.trim()).filter(Boolean);
+const splitParents = (s: string | undefined) => listParts(s).map(contractNumberFromSplit).filter(Boolean);
+
+/** A merged invoice: one load billed on several contracts, folded into one
+ *  invoice whose lines each carry their own contract / split and quantity. */
+export const isMergedInvoice = (inv: Pick<Invoice, 'mergedInvoiceNumbers'>): boolean =>
+  !!(inv.mergedInvoiceNumbers && inv.mergedInvoiceNumbers.length);
+
+/** The MT an invoice takes from each contract it names.
+ *  - A merged invoice: each contract gets only the weight of ITS lines (the
+ *    header names every contract, but the load's total belongs to none alone).
+ *  - Any other invoice: every contract it names (header contract list, split
+ *    parent(s), line contracts) gets the invoice's whole qty — as before. */
+export function invoiceContractQtys(inv: Invoice): Map<string, number> {
+  const out = new Map<string, number>();
+  if (isMergedInvoice(inv) && (inv.lineItems || []).length) {
+    for (const li of inv.lineItems || []) {
+      const cns = new Set<string>([...listParts(li.contractNumber), ...splitParents(li.splitNo)]);
+      for (const cn of cns) out.set(cn, (out.get(cn) || 0) + (li.totalWeight || 0));
+    }
+    return out;
+  }
+  const cns = new Set<string>([...listParts(inv.contractNumber), ...splitParents(inv.splitNo)]);
+  for (const li of inv.lineItems || []) for (const p of listParts(li.contractNumber)) cns.add(p);
+  for (const cn of cns) out.set(cn, inv.qty || 0);
+  return out;
+}
+
+/** MT this invoice takes from one contract (0 when it doesn't name it). */
+export function invoiceQtyForContract(inv: Invoice, contractNumber: string): number {
+  return invoiceContractQtys(inv).get(contractNumber) || 0;
 }
 
 /** Volume Taken (MT) for a contract — computed from INVOICES, never from the
@@ -50,8 +79,8 @@ export function invoiceMatchesContract(inv: Invoice, contractNumber: string): bo
 export function computeVolumeTaken(contractNumber: string, invoices: Invoice[]): number {
   if (!contractNumber) return 0;
   return invoices
-    .filter(inv => inv.status !== 'Cancelled' && invoiceMatchesContract(inv, contractNumber))
-    .reduce((sum, inv) => sum + (inv.qty || 0), 0);
+    .filter(inv => inv.status !== 'Cancelled')
+    .reduce((sum, inv) => sum + invoiceQtyForContract(inv, contractNumber), 0);
 }
 
 /** Volume on Order (MT): orders matching the contract that are not yet
