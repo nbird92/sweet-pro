@@ -11088,7 +11088,10 @@ export default function App() {
   // Invoices (ids) the user ticked in the preview's "PO differs from the sheet"
   // list — only these get the sheet's PO on Apply. Cleared for every new preview.
   const [invoiceSyncPoFix, setInvoiceSyncPoFix] = useState<Set<string>>(() => new Set());
-  useEffect(() => { setInvoiceSyncPoFix(new Set()); }, [invoiceSyncPreview]);
+  // Invoices (ids) ticked in the preview's "Not in the Sheet" list — deleted on
+  // Apply (after a confirm). Cleared for every new preview.
+  const [invoiceSyncDelete, setInvoiceSyncDelete] = useState<Set<string>>(() => new Set());
+  useEffect(() => { setInvoiceSyncPoFix(new Set()); setInvoiceSyncDelete(new Set()); }, [invoiceSyncPreview]);
   const [invoiceSyncPresets, setInvoiceSyncPresets] = useState<SheetImportConfig[]>(() => {
     try {
       const raw = localStorage.getItem('invoiceImportPresets');
@@ -11326,7 +11329,7 @@ export default function App() {
     return (bol || p) ? `BP:${bol}|${p}` : '';
   };
 
-  const applyInvoiceSyncResult = (preview: InvoiceSyncResult, current: Invoice[], opts?: { poFixIds?: Set<string> }): Invoice[] => {
+  const applyInvoiceSyncResult = (preview: InvoiceSyncResult, current: Invoice[], opts?: { poFixIds?: Set<string>; deleteIds?: Set<string> }): Invoice[] => {
     const updatedById = new Map(preview.updatedInvoices.map((u): [string, Invoice] => [u.id, u]));
     // The importer's "updated" invoice is a whole-record snapshot taken at FETCH
     // time. Replacing the live invoice with it would revert any edit made after
@@ -11410,6 +11413,21 @@ export default function App() {
         return fixed;
       });
     }
+    // Deletions the user ticked in the preview's "Not in the Sheet" list (and
+    // confirmed). Only invoices the preview flagged can go — never anything else —
+    // and the docs are deleted directly, like Merge Duplicates, so the autosave's
+    // mass-delete guard doesn't hold them back. Sync All never deletes.
+    const deleteIds = new Set((preview.notInSheet || []).filter(x => opts?.deleteIds?.has(x.id)).map(x => x.id));
+    let deletedCount = 0;
+    if (deleteIds.size) {
+      const before = afterUpdates.length;
+      afterUpdates = afterUpdates.filter(inv => !deleteIds.has(inv.id));
+      deletedCount = before - afterUpdates.length;
+      for (let i = changedDocs.length - 1; i >= 0; i--) if (deleteIds.has(changedDocs[i].id)) changedDocs.splice(i, 1);
+      const ids = [...deleteIds];
+      recordUserDeletes(COLLECTIONS.invoices, ids);
+      deleteDocs(COLLECTIONS.invoices, ids).catch(e => console.error('[invoiceSync] delete failed — will retry via autosave:', e));
+    }
     // Belt-and-braces for the Complete & Bill duplication: a NUMBERED new invoice
     // whose BOL|numeric-PO matches a live NUMBER-LESS invoice (an in-app C&B
     // invoice awaiting its SI number) is the same document. Adopt just the number
@@ -11465,7 +11483,7 @@ export default function App() {
     // if appended/backfilled stay >0 across repeat runs, the persist isn't
     // landing (watch the sync badge); if dropped-as-duplicate is high, the
     // preview's dedup snapshot is stale vs the live list.
-    console.log(`%c[invoiceSync] applied: ${backfilledCount} backfilled, ${qtyOverwrittenCount} QTY (MT) overwritten, ${poFixedCount} PO corrected, ${freshNew.length} appended, ${adoptNumber.size} SI numbers adopted, ${preview.newInvoices.length - freshNew.length - adoptNumber.size} dropped as duplicates`, 'color:#0a7');
+    console.log(`%c[invoiceSync] applied: ${backfilledCount} backfilled, ${qtyOverwrittenCount} QTY (MT) overwritten, ${poFixedCount} PO corrected, ${deletedCount} deleted (not in the sheet), ${freshNew.length} appended, ${adoptNumber.size} SI numbers adopted, ${preview.newInvoices.length - freshNew.length - adoptNumber.size} dropped as duplicates`, 'color:#0a7');
     setInvoices(merged);
     // DURABLE IMMEDIATELY — an applied import is finished work; write every new
     // and changed invoice to Firestore right now instead of trusting the
@@ -11785,7 +11803,7 @@ export default function App() {
           existingInvoices: curInvoices, existingOrders: curOrders, customers, skus, qaProducts, carriers,
         });
         curInvoices = applyInvoiceSyncResult(r, curInvoices);
-        notes.push(`Invoices — ${r.newInvoices.length} new, ${r.updatedInvoices.length} updated${(r.productCorrections || []).length ? `, ${(r.productCorrections || []).length} product corrections` : ''}${(r.poMismatches || []).length ? `, ${(r.poMismatches || []).length} with a PO that differs from the sheet (not changed — review in Sync Invoices)` : ''}, ${r.skipped.length} skipped${r.errors.length ? `, ${r.errors.length} errors` : ''}${invoicesDefault ? ' (built-in default mapping — no saved preset)' : ''}`);
+        notes.push(`Invoices — ${r.newInvoices.length} new, ${r.updatedInvoices.length} updated${(r.productCorrections || []).length ? `, ${(r.productCorrections || []).length} product corrections` : ''}${(r.poMismatches || []).length ? `, ${(r.poMismatches || []).length} with a PO that differs from the sheet (not changed — review in Sync Invoices)` : ''}${(r.notInSheet || []).length ? `, ${(r.notInSheet || []).length} not in the sheet though it bills their BOL (not deleted — review in Sync Invoices)` : ''}, ${r.skipped.length} skipped${r.errors.length ? `, ${r.errors.length} errors` : ''}${invoicesDefault ? ' (built-in default mapping — no saved preset)' : ''}`);
       } catch (e: any) {
         notes.push(`Invoices — failed: ${e?.message || String(e)}`);
       }
@@ -24762,6 +24780,64 @@ export default function App() {
                   );
                 })()}
 
+                {/* Not in the sheet — the sheet bills the BOL under another invoice number; only ticked ones are deleted */}
+                {(invoiceSyncPreview.notInSheet || []).length > 0 && (() => {
+                  const list = invoiceSyncPreview.notInSheet!;
+                  const allOn = list.every(m => invoiceSyncDelete.has(m.id));
+                  const toggle = (id: string) => setInvoiceSyncDelete(prev => {
+                    const next = new Set(prev);
+                    if (next.has(id)) next.delete(id); else next.add(id);
+                    return next;
+                  });
+                  return (
+                  <div>
+                    <div className="flex items-baseline justify-between gap-4 mb-2">
+                      <h4 className="text-[10px] uppercase font-bold opacity-80 text-red-700" title="The sheet bills these invoices' BOLs under other invoice numbers, and doesn't list these invoice numbers anywhere">Not in the Sheet — Its BOL Is, Under Another Invoice # ({list.length})</h4>
+                      <span className="text-[10px] opacity-60">Tick the invoices to delete — unticked ones stay. {invoiceSyncDelete.size ? `${invoiceSyncDelete.size} ticked.` : ''}</span>
+                    </div>
+                    <div className="border border-red-300 overflow-hidden max-h-72 overflow-y-auto">
+                      <table className="w-full text-xs">
+                        <thead className="bg-red-50 border-b border-red-200 sticky top-0">
+                          <tr>
+                            <th className="p-2 w-8 text-center">
+                              <input type="checkbox" checked={allOn} onChange={() => setInvoiceSyncDelete(allOn ? new Set() : new Set(list.map(m => m.id)))} className="accent-[#141414] cursor-pointer" title={allOn ? 'Untick all' : 'Tick all'} />
+                            </th>
+                            <th className="p-2 text-left font-bold">Invoice #</th>
+                            <th className="p-2 text-left font-bold">BOL</th>
+                            <th className="p-2 text-left font-bold">Customer</th>
+                            <th className="p-2 text-left font-bold">Date</th>
+                            <th className="p-2 text-left font-bold">PO</th>
+                            <th className="p-2 text-right font-bold">Qty (MT)</th>
+                            <th className="p-2 text-right font-bold">Amount</th>
+                            <th className="p-2 text-left font-bold" title="The invoice number(s) the sheet lists for this BOL — ✓ when that invoice is already in the app">Sheet Invoice # on This BOL</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {list.map(m => {
+                            const on = invoiceSyncDelete.has(m.id);
+                            return (
+                            <tr key={m.id} onClick={() => toggle(m.id)} className={`border-b border-red-100 cursor-pointer hover:bg-red-50 ${on ? 'bg-red-50/70 line-through decoration-red-500' : ''}`}>
+                              <td className="p-2 text-center"><input type="checkbox" checked={on} readOnly className="accent-[#141414] pointer-events-none" /></td>
+                              <td className="p-2 font-mono font-bold">{m.invoiceNumber}</td>
+                              <td className="p-2 font-mono">{m.bolNumber}</td>
+                              <td className="p-2">{m.customer || '—'}</td>
+                              <td className="p-2">{m.date || '—'}</td>
+                              <td className="p-2 font-mono">{m.po || '—'}</td>
+                              <td className="p-2 text-right font-mono">{fmtN(m.qty, 2)}</td>
+                              <td className="p-2 text-right font-mono">${fmtN(m.amount, 2)}</td>
+                              <td className="p-2 font-mono no-underline">{m.sheetInvoiceNumbers.map((x, xi) => (
+                                <span key={x} className="mr-2 whitespace-nowrap" title={m.sheetNumbersInApp[xi] ? 'Already in the app' : 'Not in the app yet — this sync imports it'}>{x}{m.sheetNumbersInApp[xi] ? ' ✓' : ''}</span>
+                              ))}</td>
+                            </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                  );
+                })()}
+
                 {/* Updated invoices (existing invoices with missing info backfilled) */}
                 {invoiceSyncPreview.updatedInvoices.length > 0 && (
                   <div>
@@ -24853,10 +24929,15 @@ export default function App() {
               <div className="bg-[#F5F5F5] border-t border-[#141414] px-6 py-4 flex items-center justify-between">
                 <button onClick={() => setInvoiceSyncPreview(null)} className="px-4 py-2 border border-[#141414] text-[11px] font-bold uppercase hover:bg-white">Cancel</button>
                 <button
-                  disabled={invoiceSyncPreview.newInvoices.length === 0 && invoiceSyncPreview.updatedInvoices.length === 0 && !(invoiceSyncPreview.productCorrections || []).length && invoiceSyncPoFix.size === 0}
+                  disabled={invoiceSyncPreview.newInvoices.length === 0 && invoiceSyncPreview.updatedInvoices.length === 0 && !(invoiceSyncPreview.productCorrections || []).length && invoiceSyncPoFix.size === 0 && invoiceSyncDelete.size === 0}
                   onClick={() => {
+                    const del = invoiceSyncDelete.size;
+                    if (del) {
+                      const nums = (invoiceSyncPreview.notInSheet || []).filter(x => invoiceSyncDelete.has(x.id)).map(x => x.invoiceNumber);
+                      if (!window.confirm(`Delete ${del} invoice${del === 1 ? '' : 's'} the sheet doesn't list (${nums.slice(0, 8).join(', ')}${nums.length > 8 ? ', …' : ''})? This cannot be undone.`)) return;
+                    }
                     // Shared with Sync All so the two paths can't drift.
-                    applyInvoiceSyncResult(invoiceSyncPreview, invoices, { poFixIds: invoiceSyncPoFix });
+                    applyInvoiceSyncResult(invoiceSyncPreview, invoices, { poFixIds: invoiceSyncPoFix, deleteIds: invoiceSyncDelete });
                     setInvoiceSyncPreview(null);
                   }}
                   className="px-4 py-2 bg-emerald-700 text-white text-[11px] font-bold uppercase hover:bg-emerald-800 disabled:opacity-40"
@@ -24871,6 +24952,8 @@ export default function App() {
                     if (pc) parts.push(`Fix ${pc} product${pc === 1 ? '' : 's'}`);
                     const pf = invoiceSyncPoFix.size;
                     if (pf) parts.push(`Fix ${pf} PO${pf === 1 ? '' : 's'}`);
+                    const dl = invoiceSyncDelete.size;
+                    if (dl) parts.push(`Delete ${dl}`);
                     return parts.length ? parts.join(' + ') : 'Apply';
                   })()}
                 </button>

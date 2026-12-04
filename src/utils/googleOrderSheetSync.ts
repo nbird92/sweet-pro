@@ -2016,6 +2016,24 @@ export interface InvoicePoMismatch {
   sheetPo: string;
 }
 
+/** An existing invoice whose number the sheet doesn't list, though the sheet
+ *  bills its BOL under other invoice number(s). Flagged only — the preview lets
+ *  the user pick which to delete. */
+export interface InvoiceNotInSheet {
+  id: string;
+  invoiceNumber: string;
+  bolNumber: string;
+  customer: string;
+  date: string;
+  po: string;
+  qty: number;
+  amount: number;
+  /** The invoice number(s) the sheet lists for this BOL. */
+  sheetInvoiceNumbers: string[];
+  /** Per sheetInvoiceNumbers entry: is that invoice already in the app? */
+  sheetNumbersInApp: boolean[];
+}
+
 export interface InvoiceSyncResult {
   newInvoices: Invoice[];
   /** Existing invoices that had missing fields backfilled from the sheet. */
@@ -2026,6 +2044,8 @@ export interface InvoiceSyncResult {
   qtyOverwrites?: InvoiceQtyOverwrite[];
   /** Existing invoices whose PO differs from the sheet's (not changed unless picked). */
   poMismatches?: InvoicePoMismatch[];
+  /** Existing invoices the sheet doesn't list though it bills their BOL (not deleted unless picked). */
+  notInSheet?: InvoiceNotInSheet[];
   skipped: Array<{ tab: string; bolNumber: string; invoiceNumber: string; reason: string }>;
   errors: Array<{ tab: string; rowIdx: number; message: string }>;
 }
@@ -2043,7 +2063,7 @@ export function parsedRowsToInvoicesConfigured(
   const tabByName = new Map<string, ConfiguredTab>();
   for (const t of configured) tabByName.set(t.tabName, t);
 
-  const result: InvoiceSyncResult = { newInvoices: [], updatedInvoices: [], productCorrections: [], qtyOverwrites: [], poMismatches: [], skipped: [], errors: [] };
+  const result: InvoiceSyncResult = { newInvoices: [], updatedInvoices: [], productCorrections: [], qtyOverwrites: [], poMismatches: [], notInSheet: [], skipped: [], errors: [] };
   const poMismatchIds = new Set<string>();
 
   // Does a set of line items describe the SAME product as the sheet row? Lines
@@ -2425,6 +2445,43 @@ export function parsedRowsToInvoicesConfigured(
     }
   }
   result.updatedInvoices = [...merged.values()];
+
+  // Invoices the sheet doesn't list: an app invoice whose BOL this sheet bills
+  // under OTHER invoice number(s), while its own number appears nowhere in the
+  // sheet — a phantom or stale copy (e.g. an invoice later renumbered in the
+  // sheet). Invoices on BOLs this sheet doesn't carry belong to another sheet
+  // and are never judged here; number-less invoices (awaiting an SI number) are
+  // skipped too. Flagged only — the preview lets the user pick which to delete.
+  const sheetNumbers = new Set<string>();
+  const sheetNumbersByBol = new Map<string, Set<string>>();
+  for (const r of parsed) {
+    if (!isInvoicedValue(r.invoiceNumber)) continue;
+    const n = r.invoiceNumber.trim().toUpperCase();
+    sheetNumbers.add(n);
+    const b = (r.bolNumber || '').trim().toUpperCase();
+    if (!b) continue;
+    const set = sheetNumbersByBol.get(b);
+    if (set) set.add(n); else sheetNumbersByBol.set(b, new Set([n]));
+  }
+  for (const inv of existingInvoices) {
+    const n = (inv.invoiceNumber || '').trim().toUpperCase();
+    if (!n || sheetNumbers.has(n)) continue;
+    const onBol = sheetNumbersByBol.get((inv.bolNumber || '').trim().toUpperCase());
+    if (!onBol || !onBol.size) continue;
+    const sheetInvoiceNumbers = [...onBol];
+    result.notInSheet!.push({
+      id: inv.id,
+      invoiceNumber: inv.invoiceNumber,
+      bolNumber: inv.bolNumber,
+      customer: inv.customer || '',
+      date: inv.date || '',
+      po: inv.po || '',
+      qty: Number(inv.qty) || 0,
+      amount: Number(inv.amount) || 0,
+      sheetInvoiceNumbers,
+      sheetNumbersInApp: sheetInvoiceNumbers.map(x => existingInvoiceByNumber.has(x)),
+    });
+  }
   return result;
 }
 
