@@ -434,6 +434,10 @@ export interface Agreement {
   oceanFreightUsdMt: number;
   /** Yield / Loss multiplier on the raws (default 1.08 — see agreementYieldLoss). */
   yieldLoss?: number;
+  /** Origin: an active location's name (Locations table) — the quote's Origin. */
+  origin?: string;
+  /** Shipping terms, from the Shipping Terms table (Supply Chain page). */
+  shippingTerms?: string;
   originalVolume: number;
   minVolume?: number;
   maxVolume?: number;

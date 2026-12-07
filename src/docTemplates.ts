@@ -13,7 +13,9 @@ export type DocTemplateKey =
   | 'bol' | 'coaLiquid' | 'coaGranulated' | 'packingList' | 'bagId'
   | 'scaleTicket' | 'orderConfirmation' | 'proForma' | 'sampleRequest'
   // salesContract: a contract's Sales Contract; salesAgreement: an agreement's.
-  | 'salesContract' | 'salesAgreement';
+  | 'salesContract' | 'salesAgreement'
+  // reversal: the Reversal Document leading a reversed invoice's package.
+  | 'reversal';
 
 const registry: Partial<Record<DocTemplateKey, { grid: TemplateGrid; logo: string }>> = {};
 

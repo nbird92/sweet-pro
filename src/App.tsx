@@ -79,6 +79,7 @@ import { generateOrderConfirmationPdf } from './orderConfirmationPdf';
 import { setDocTemplates, type DocTemplateKey } from './docTemplates';
 import type { TemplateGrid } from './templateGridPdf';
 import type { ProFormaData } from './proFormaPdf';
+import type { ReversalData } from './reversalPdf';
 import { generateBolPdf } from './bolPdf';
 import { generateCoaPdf, isLiquidSugar, resolveCoaSugarType } from './coaPdf';
 import { generateDocumentPackagePdf } from './documentPackagePdf';
@@ -104,6 +105,8 @@ import {
   invoiceMatchesContract,
   invoiceContractQtys,
   invoiceQtyForContract,
+  invoiceIsReversed,
+  invoiceTakesContractVolume,
   invoiceAmountForContract,
   invoiceLinesForContract,
   isMultiContractInvoice,
@@ -382,6 +385,8 @@ const MONTH_ABBR_TO_NUM: Record<string, string> = {
 /** The agreements' Sales Agreement template sheet (Google Sheets). A QA
  *  Templates entry on this sheet supplies its logo; without one it still draws. */
 const SALES_AGREEMENT_SHEET_ID = '1jPXVPC4JIgJi1F3S21v7vt5kVCBiciMe6jSwLyEkSGo';
+/** The Reversal Document template sheet: leads a reversed invoice's package. */
+const REVERSAL_SHEET_ID = '1CFOKhWLlfm7LhKDldTSA2dw32G3sascn27TKWSvZzl4';
 
 /** Coerce a stored date string into the strict yyyy-MM-dd an <input type="date">
  *  requires. Sheet-imported dates are often free-form ("Aug 2026", "8/1/2026"),
@@ -7404,7 +7409,7 @@ export default function App() {
   /** Build the full shipping document package (BOL + COA + Packing List + [Bag ID
    *  Report] + Scale Ticket) for a shipment and open it in the PDF preview. The Bag
    *  ID Report is included only for packaged / tote shipments. */
-  const handleGenerateDocumentPackage = (rawShipment: Shipment, includeBagIdReport?: boolean, orderOverride?: Order, scaleTicketDirection?: 'shipping' | 'receiving', proForma?: ProFormaData) => {
+  const handleGenerateDocumentPackage = (rawShipment: Shipment, includeBagIdReport?: boolean, orderOverride?: Order, scaleTicketDirection?: 'shipping' | 'receiving', proForma?: ProFormaData, reversal?: ReversalData) => {
     const trf = transferForShipment(rawShipment);
     if (trf) { handleGenerateDocumentPackageForTransfer(trf, rawShipment); return; }
     try {
@@ -7430,6 +7435,7 @@ export default function App() {
         includeBagIdReport: includeBag,
         scaleTicketDirection,
         proForma,
+        reversal,
       });
       if (pdfPreview?.url) URL.revokeObjectURL(pdfPreview.url);
       setPdfPreview({ url: blobUrl, filename, title: 'Document Package Preview' });
@@ -7507,6 +7513,14 @@ export default function App() {
       || (contractNamed ? qaTemplates.find(t => has(t) && /sales\s*agreement/i.test(t.name || '')) : undefined)
       || { id: 'builtin-sales-agreement', name: 'Sales Agreement', type: 'Other', googleSheetUrl: `https://docs.google.com/spreadsheets/d/${SALES_AGREEMENT_SHEET_ID}/edit`, createdAt: '', updatedAt: '' };
   }, [qaTemplates]);
+  // The Reversal Document: the QA template on its sheet, else one named
+  // "…reversal…", else the sheet itself (drawn before it's in QA Templates).
+  const reversalTemplate = useMemo((): QATemplate => {
+    const has = (t: QATemplate) => !!(t.googleSheetUrl || '').trim();
+    return qaTemplates.find(t => has(t) && extractSheetId(t.googleSheetUrl) === REVERSAL_SHEET_ID)
+      || qaTemplates.find(t => has(t) && /reversal/i.test(t.name || ''))
+      || { id: 'builtin-reversal', name: 'Reversal Document', type: 'Other', googleSheetUrl: `https://docs.google.com/spreadsheets/d/${REVERSAL_SHEET_ID}/edit`, createdAt: '', updatedAt: '' };
+  }, [qaTemplates]);
   const docTemplatePicks = useMemo(() => {
     const byType = (type: string) => qaTemplates.find(t => (t.type || '') === type && (t.googleSheetUrl || '').trim());
     const picks: Partial<Record<DocTemplateKey, QATemplate | undefined>> = {
@@ -7525,6 +7539,8 @@ export default function App() {
       salesContract: salesAgreementTemplate,
       // The agreements' Sales Agreement.
       salesAgreement: agreementDocTemplate,
+      // A reversed invoice's Reversal Document.
+      reversal: reversalTemplate,
     };
     return picks;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -7649,6 +7665,8 @@ export default function App() {
         unitPrice: r.unitAmount ? money(r.unitAmount) : '',
         tax: '',
         amount: r.lineAmount ? money(r.lineAmount) : '',
+        mt: r.totalWeight ? fmtN(r.totalWeight, 2) : '',
+        mtPrice: r.mtAmount ? money(r.mtAmount) : '',
       })),
       totalAmount: money(total),
       totalInWords: amountInWords(total, cur),
@@ -7685,7 +7703,13 @@ export default function App() {
     // weighed quantity — not the ordered quantity.
     const scaled = scaleDocSourcesToInvoice(inv, shipment, orderOverride);
     // Invoiced loads are outbound — the Scale Ticket's Shipping box is marked.
-    handleGenerateDocumentPackage(scaled.shipment, includeBagIdReport, scaled.order, 'shipping', proFormaDataForInvoice(inv));
+    const proForma = proFormaDataForInvoice(inv);
+    // A reversed invoice (a value in its Reversals field): the Reversal Document,
+    // which cancels the invoice, leads the package.
+    const reversal: ReversalData | undefined = invoiceIsReversed(inv)
+      ? { invoice: proForma, reversalNo: String(inv.reversals ?? '').trim() }
+      : undefined;
+    handleGenerateDocumentPackage(scaled.shipment, includeBagIdReport, scaled.order, 'shipping', proForma, reversal);
   };
 
   /** Contracts-table action: build the Sales Contract for a contract, drawn
@@ -7837,6 +7861,8 @@ export default function App() {
         yield_loss: yieldLoss.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 }),
         margin_cad: money(a.marginCadMt), margin: money(a.marginCadMt), refining_margin: money(a.marginCadMt),
         payment_terms: paymentTerms,
+        origin: a.origin || '', agreement_origin: a.origin || '', location: a.origin || '',
+        shipping_terms: a.shippingTerms || '', agreement_shipping_terms: a.shippingTerms || '', shipment_terms: a.shippingTerms || '',
         customer_corporate_name: corporateName, corporate_name: corporateName,
         customer_name: customer?.name || a.customerName || '', customer_number: customer?.customerNumber || '',
         corporate_address: customerAddress, customer_address: customerAddress,
@@ -7855,6 +7881,8 @@ export default function App() {
         { label: 'Volume', value: `${tokens.agreement_volume}${maxVol && maxVol !== original ? ` up to a maximum of ${tokens.max_volume}` : ''}` },
         { label: 'Minimum Volume', value: minVol ? `${tokens.minimum_volume} MT` : '' },
         { label: 'Product(s)', value: products.map(productName).join('\n') },
+        { label: 'Origin', value: a.origin || '' },
+        { label: 'Shipping Terms', value: a.shippingTerms || '' },
         { label: 'Raw Freight (USD/MT)', value: tokens.ocean_freight },
         { label: 'Yield / Loss', value: tokens.yield_loss },
         { label: 'Refining Margin (CAD/MT)', value: tokens.margin_cad },
@@ -8443,6 +8471,8 @@ export default function App() {
           marginCadMt: num(a.marginCadMt),
           oceanFreightUsdMt: num(a.oceanFreightUsdMt),
           ...(num(a.yieldLoss) > 0 ? { yieldLoss: num(a.yieldLoss) } : {}),
+          origin: String(a.origin || '').trim() || undefined,
+          shippingTerms: String(a.shippingTerms || '').trim() || undefined,
           originalVolume: num(a.originalVolume),
           active: a.active !== false,
         }));
@@ -12931,6 +12961,8 @@ export default function App() {
       ...(a.marginCadMt > 0 ? { refiningMarginCadMt: a.marginCadMt } : {}),
       ...(a.oceanFreightUsdMt > 0 ? { oceanFreightUsdMt: a.oceanFreightUsdMt } : {}),
       yieldLossMultiplier: agreementYieldLoss(a),
+      ...(a.origin && activeLocationName(a.origin) ? { origin: activeLocationName(a.origin) as any } : {}),
+      ...(a.shippingTerms ? { shippingTerms: a.shippingTerms as any } : {}),
       ...(lines.length ? { isAddProduct: true } : {}),
     }));
     if (lines.length) {
@@ -13947,6 +13979,8 @@ export default function App() {
       agreementNumber: num,
       customerName: cust?.name || draft.customerName,
       yieldLoss: agreementYieldLoss(draft),
+      origin: (draft.origin || '').trim() || undefined,
+      shippingTerms: (draft.shippingTerms || '').trim() || undefined,
       minVolume: Number(draft.minVolume) > 0 ? Number(draft.minVolume) : undefined,
       maxVolume: Number(draft.maxVolume) > 0 ? Number(draft.maxVolume) : undefined,
       products: (draft.products || []).filter(p => p.productKey),
@@ -14429,7 +14463,9 @@ export default function App() {
     };
 
     for (const inv of invoices) {
-      if (inv.status === 'Cancelled') continue;
+      // Cancelled and reversed invoices take nothing: a reversal cancels the
+      // invoice, so its volume goes back to the contract's remaining volume.
+      if (!invoiceTakesContractVolume(inv)) continue;
       // DISTINCT contract numbers — an invoice naming the same contract twice
       // (e.g. on both the header and a line item) counts once. A merged invoice
       // (one load on several contracts) gives each contract only its lines' MT.
@@ -19945,6 +19981,7 @@ export default function App() {
       const AGREEMENT_COLS_KEY = 'agreements-table';
       const AGREEMENT_COLUMNS: Array<[string, string]> = [
         ['customerName', 'Customer Name'], ['startDate', 'Start Date'], ['endDate', 'End Date'],
+        ['origin', 'Origin'], ['shippingTerms', 'Shipping Terms'],
         ['marginCadMt', 'Margin (CAD/MT)'], ['oceanFreightUsdMt', 'Ocean Freight (USD/MT)'],
         ['originalVolume', 'Original Volume (MT)'], ['volumeContracted', 'Volume Contracted (MT)'],
         ['volumeRemaining', 'Volume Remaining (MT)'], ['status', 'Status'],
@@ -20002,6 +20039,8 @@ export default function App() {
           { header: 'Customer Name', key: 'customerName' },
           { header: 'Start Date', key: 'startDate' },
           { header: 'End Date', key: 'endDate' },
+          { header: 'Origin', key: 'origin' },
+          { header: 'Shipping Terms', key: 'shippingTerms' },
           { header: 'Margin (CAD/MT)', key: 'marginCadMt', format: 'number' },
           { header: 'Ocean Freight (USD/MT)', key: 'oceanFreightUsdMt', format: 'number' },
           { header: 'Original Volume (MT)', key: 'originalVolume', format: 'number' },
@@ -20090,6 +20129,8 @@ export default function App() {
                   {showAgrCol('customerName') && <SortableHeader label="Customer Name" sortKey="customerName" currentSort={sortConfig} onSort={handleSort} />}
                   {showAgrCol('startDate') && <SortableHeader label="Start Date" sortKey="startDate" currentSort={sortConfig} onSort={handleSort} />}
                   {showAgrCol('endDate') && <SortableHeader label="End Date" sortKey="endDate" currentSort={sortConfig} onSort={handleSort} />}
+                  {showAgrCol('origin') && <SortableHeader label="Origin" sortKey="origin" currentSort={sortConfig} onSort={handleSort} />}
+                  {showAgrCol('shippingTerms') && <SortableHeader label="Shipping Terms" sortKey="shippingTerms" currentSort={sortConfig} onSort={handleSort} />}
                   {showAgrCol('marginCadMt') && <SortableHeader label="Margin (CAD/MT)" sortKey="marginCadMt" currentSort={sortConfig} onSort={handleSort} />}
                   {showAgrCol('oceanFreightUsdMt') && <SortableHeader label="Ocean Freight (USD/MT)" sortKey="oceanFreightUsdMt" currentSort={sortConfig} onSort={handleSort} />}
                   {showAgrCol('originalVolume') && <SortableHeader label="Original Volume (MT)" sortKey="originalVolume" currentSort={sortConfig} onSort={handleSort} />}
@@ -20117,6 +20158,8 @@ export default function App() {
                       {showAgrCol('customerName') && <td className="p-3 text-xs border-r border-[#141414]/10 font-bold">{a.customerName || '—'}</td>}
                       {showAgrCol('startDate') && <td className="p-3 text-xs border-r border-[#141414]/10">{a.startDate || '—'}</td>}
                       {showAgrCol('endDate') && <td className="p-3 text-xs border-r border-[#141414]/10">{a.endDate || '—'}</td>}
+                      {showAgrCol('origin') && <td className="p-3 text-xs border-r border-[#141414]/10">{a.origin || '—'}</td>}
+                      {showAgrCol('shippingTerms') && <td className="p-3 text-xs border-r border-[#141414]/10">{a.shippingTerms || '—'}</td>}
                       {showAgrCol('marginCadMt') && <td className="p-3 text-xs border-r border-[#141414]/10 font-mono">{a.marginCadMt ? `$${fmtN(a.marginCadMt, 2)}` : '—'}</td>}
                       {showAgrCol('oceanFreightUsdMt') && <td className="p-3 text-xs border-r border-[#141414]/10 font-mono">{a.oceanFreightUsdMt ? `USD $${fmtN(a.oceanFreightUsdMt, 2)}` : '—'}</td>}
                       {showAgrCol('originalVolume') && <td className="p-3 text-xs border-r border-[#141414]/10">{fmtN(a.originalVolume, 2)}</td>}
@@ -21034,7 +21077,7 @@ export default function App() {
                   </select>
                   {sel && (
                     <div className="text-[10px] opacity-70 leading-relaxed">
-                      Margin <b>{sel.marginCadMt ? `CAD $${fmtN(sel.marginCadMt, 2)}/MT` : '—'}</b> · Ocean Freight <b>{sel.oceanFreightUsdMt ? `USD $${fmtN(sel.oceanFreightUsdMt, 2)}/MT` : '—'}</b> · Yield / Loss <b>{agreementYieldLoss(sel)}</b> · {(sel.products || []).length} product{(sel.products || []).length === 1 ? '' : 's'}
+                      Margin <b>{sel.marginCadMt ? `CAD $${fmtN(sel.marginCadMt, 2)}/MT` : '—'}</b> · Ocean Freight <b>{sel.oceanFreightUsdMt ? `USD $${fmtN(sel.oceanFreightUsdMt, 2)}/MT` : '—'}</b> · Yield / Loss <b>{agreementYieldLoss(sel)}</b>{sel.origin ? <> · Origin <b>{sel.origin}</b></> : null}{sel.shippingTerms ? <> · <b>{sel.shippingTerms}</b></> : null} · {(sel.products || []).length} product{(sel.products || []).length === 1 ? '' : 's'}
                       {selLeft !== null && <> · <b className={selLeft < (config.volumeMt || 0) ? 'text-red-700' : ''}>{fmtN(selLeft, 2)} MT</b> left to book</>}
                     </div>
                   )}
@@ -28240,7 +28283,7 @@ export default function App() {
                       value={ea.customerId || (ea.customerName ? `__name:${ea.customerName}` : '')}
                       onChange={(e) => {
                         const c = customers.find(x => x.id === e.target.value);
-                        if (c) set({ customerId: c.id, customerName: c.name });
+                        if (c) set({ customerId: c.id, customerName: c.name, ...(!ea.origin && activeLocationName(c.defaultLocation) ? { origin: activeLocationName(c.defaultLocation) } : {}) });
                       }}
                       className={field}
                     >
@@ -28256,6 +28299,33 @@ export default function App() {
                   <div className="space-y-1">
                     <label className="text-[10px] uppercase font-bold opacity-50">End Date</label>
                     <input type="date" value={ea.endDate || ''} onChange={(e) => set({ endDate: e.target.value })} className={field} />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] uppercase font-bold opacity-50">Origin</label>
+                    {/* Active locations (Locations table); a saved inactive one stays as a fallback option. */}
+                    <select value={ea.origin || ''} onChange={(e) => set({ origin: e.target.value || undefined })} className={field}>
+                      <option value="">Select…</option>
+                      {activeLocations.map(l => <option key={l.id} value={l.name}>{l.name}</option>)}
+                      {ea.origin && !activeLocations.some(l => l.name === ea.origin) && <option value={ea.origin}>{ea.origin} (inactive)</option>}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] uppercase font-bold opacity-50">Shipping Terms</label>
+                    {/* Same list as the Customer Quote: the Shipping Terms table (Supply Chain page). */}
+                    <select
+                      value={ea.shippingTerms || ''}
+                      onChange={(e) => set({ shippingTerms: e.target.value || undefined })}
+                      className={field}
+                      title={shippingTermsList.find(t => t.name === ea.shippingTerms)?.description || ''}
+                    >
+                      <option value="">Select Terms</option>
+                      {shippingTermsList.filter(t => t.name).map(t => (
+                        <option key={t.id} value={t.name}>{t.name}{t.description ? ` — ${t.description}` : ''}</option>
+                      ))}
+                      {ea.shippingTerms && !shippingTermsList.some(t => t.name === ea.shippingTerms) && (
+                        <option value={ea.shippingTerms}>{ea.shippingTerms}</option>
+                      )}
+                    </select>
                   </div>
                 </div>
                 <div className="grid grid-cols-3 gap-6">
@@ -29657,6 +29727,7 @@ export default function App() {
                 marginCadMt: c?.defaultMargin || 0,
                 oceanFreightUsdMt: 0,
                 yieldLoss: DEFAULT_AGREEMENT_YIELD_LOSS,
+                origin: activeLocationName(c?.defaultLocation) || undefined,
                 originalVolume: 0,
                 products: [],
                 active: true,
@@ -31235,11 +31306,15 @@ export default function App() {
                   if (contractInvoices.length === 0) {
                     return <div className="p-8 text-center text-xs opacity-50 italic">No invoices on this contract.</div>;
                   }
-                  const invQty = contractInvoices.reduce((s, inv) => s + invoiceQtyForContract(inv, popupContract), 0);
+                  // A reversed invoice stays listed (struck through) but takes no
+                  // volume: the reversal returned it to the contract.
+                  const counted = contractInvoices.filter(inv => !invoiceIsReversed(inv));
+                  const invQty = counted.reduce((s, inv) => s + invoiceQtyForContract(inv, popupContract), 0);
                   // An invoice whose lines are on several contracts (one load that
                   // needed more than one) shows only this contract's lines — qty and amount.
                   const amountForContract = (inv: Invoice): number => invoiceAmountForContract(inv, popupContract, effectiveInvoiceAmount(inv));
-                  const invAmount = contractInvoices.reduce((s, inv) => s + amountForContract(inv), 0);
+                  const invAmount = counted.reduce((s, inv) => s + amountForContract(inv), 0);
+                  const reversedCount = contractInvoices.length - counted.length;
                   return (
                     <table className="w-full text-xs">
                       <thead className="bg-[#F5F5F5] border-b border-[#141414] text-[10px] uppercase tracking-widest">
@@ -31256,23 +31331,27 @@ export default function App() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#141414]/10">
-                        {contractInvoices.map(inv => (
-                          <tr key={inv.id} className="hover:bg-blue-50 cursor-pointer transition-colors" onClick={() => { openInvoiceForEdit(inv); setContractOrdersPopup(null); }}>
-                            <td className="px-3 py-2 font-mono">{inv.invoiceNumber || '—'}</td>
+                        {contractInvoices.map(inv => {
+                          const reversed = invoiceIsReversed(inv);
+                          const strike = reversed ? 'line-through opacity-60' : '';
+                          return (
+                          <tr key={inv.id} className="hover:bg-blue-50 cursor-pointer transition-colors" onClick={() => { openInvoiceForEdit(inv); setContractOrdersPopup(null); }} title={reversed ? 'Reversed: this invoice takes no volume off the contract' : undefined}>
+                            <td className={`px-3 py-2 font-mono ${strike}`}>{inv.invoiceNumber || '—'}</td>
                             <td className="px-3 py-2 font-mono">{inv.bolNumber || '—'}</td>
                             <td className="px-3 py-2">{inv.customer}</td>
                             <td className="px-3 py-2">{inv.product}</td>
                             <td className="px-3 py-2">{inv.po}</td>
                             <td className="px-3 py-2">{inv.date}</td>
-                            <td className="px-3 py-2 text-right font-mono">{fmtN(invoiceQtyForContract(inv, popupContract), 2)}</td>
-                            <td className="px-3 py-2 text-right font-mono">${amountForContract(inv).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-                            <td className="px-3 py-2">{inv.status}</td>
+                            <td className={`px-3 py-2 text-right font-mono ${strike}`}>{fmtN(invoiceQtyForContract(inv, popupContract), 2)}</td>
+                            <td className={`px-3 py-2 text-right font-mono ${strike}`}>${amountForContract(inv).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                            <td className="px-3 py-2">{reversed ? <span className="text-red-700 font-bold">Reversed ({String(inv.reversals).trim()})</span> : inv.status}</td>
                           </tr>
-                        ))}
+                          );
+                        })}
                       </tbody>
                       <tfoot className="bg-[#F5F5F5] border-t border-[#141414] font-bold">
                         <tr>
-                          <td className="px-3 py-2" colSpan={6}>Total ({contractInvoices.length})</td>
+                          <td className="px-3 py-2" colSpan={6}>Total ({counted.length}){reversedCount ? <span className="font-normal opacity-60"> — {reversedCount} reversed, not counted</span> : null}</td>
                           <td className="px-3 py-2 text-right font-mono">{fmtN(invQty, 2)}</td>
                           <td className="px-3 py-2 text-right font-mono">${invAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                           <td className="px-3 py-2"></td>

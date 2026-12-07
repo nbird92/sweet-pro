@@ -6,6 +6,7 @@ import { renderPackingListInto } from './packingListPdf';
 import { renderBagIdReportInto } from './bagIdReportPdf';
 import { renderScaleTicketInto } from './scaleTicketPdf';
 import { renderProFormaInto, type ProFormaData } from './proFormaPdf';
+import { renderReversalInto, type ReversalData } from './reversalPdf';
 
 export interface GenerateDocumentPackageParams {
   shipment: Shipment;
@@ -29,11 +30,14 @@ export interface GenerateDocumentPackageParams {
   scaleTicketDirection?: 'shipping' | 'receiving';
   /** Invoice packages: a Pro Forma Invoice page, placed first. */
   proForma?: ProFormaData;
+  /** A reversed invoice's package: the Reversal Document, placed before everything. */
+  reversal?: ReversalData;
 }
 
 /**
  * Build ONE multi-page PDF containing the full shipping document package, one
- * document per page, in this order:
+ * document per page (an invoice's package starts with its Reversal Document
+ * when it was reversed, then its Pro Forma Invoice), in this order:
  *   1. Bill of Lading
  *   2. Certificate of Analysis
  *   3. Packing List
@@ -42,7 +46,7 @@ export interface GenerateDocumentPackageParams {
  * Each document type mirrors a template type in the QA Templates table.
  */
 export function generateDocumentPackagePdf(params: GenerateDocumentPackageParams): { blobUrl: string; filename: string } {
-  const { shipment, order, customer, carrier, shipFromLocation, shipToLocation, lotCodes, qaProducts, includeBagIdReport, scaleTicketDirection, coaProduct, coaLogoDataUrl, coaCarrier, proForma } = params;
+  const { shipment, order, customer, carrier, shipFromLocation, shipToLocation, lotCodes, qaProducts, includeBagIdReport, scaleTicketDirection, coaProduct, coaLogoDataUrl, coaCarrier, proForma, reversal } = params;
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'letter' });
 
   // One render step per document; each draws onto the current page. addPage()
@@ -54,6 +58,8 @@ export function generateDocumentPackagePdf(params: GenerateDocumentPackageParams
     () => renderPackingListInto(doc, { shipment, order, customer, shipFromLocation, shipToLocation, qaProducts }),
   ];
   if (proForma) steps.unshift(() => renderProFormaInto(doc, proForma));
+  // A reversed invoice: the Reversal Document (it cancels the invoice) leads.
+  if (reversal) steps.unshift(() => renderReversalInto(doc, reversal));
   if (includeBagIdReport) {
     steps.push(() => renderBagIdReportInto(doc, { shipment, order, customer, lotCodes, qaProducts }));
   }

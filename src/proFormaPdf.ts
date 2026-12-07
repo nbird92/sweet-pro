@@ -21,7 +21,9 @@ export interface ProFormaData {
   consigneeEmail: string;
   bolDate: string;
   currency: string;
-  lines: Array<{ description: string; contract: string; units: string; unitPrice: string; tax: string; amount: string }>;
+  /** `mt` / `mtPrice`: the line's quantity in MT and its price per MT (the
+   *  Reversal Document's Qty (MT) and Unit Price columns). */
+  lines: Array<{ description: string; contract: string; units: string; unitPrice: string; tax: string; amount: string; mt?: string; mtPrice?: string }>;
   totalAmount: string;        // formatted, e.g. "$28,088.55"
   totalInWords: string;
   /** The template's text BELOW the goods table (banking details, payment

@@ -122,14 +122,32 @@ export function invoiceLinesForContract(inv: Invoice, contractNumber: string): O
   return multiContractLineTargets(inv).filter(t => t.cns.includes(contractNumber)).map(t => t.li);
 }
 
+/** Has the invoice been reversed? A reversal cancels the invoice; the invoice
+ *  keeps its row and carries the reversal in its Reversals field. Any value
+ *  counts except blank, a zero amount ("0", "$0.00") or a placeholder dash. */
+export function invoiceIsReversed(inv: Pick<Invoice, 'reversals'>): boolean {
+  const t = String(inv.reversals ?? '').trim();
+  if (!t || /^[-–—]+$/.test(t)) return false;
+  if (/^[-+$\s\d.,()]+$/.test(t)) {
+    const n = Number(t.replace(/[$,\s()+]/g, ''));
+    if (Number.isFinite(n) && n === 0) return false;
+  }
+  return true;
+}
+
+/** Does the invoice take volume off its contract(s)? Not when it's cancelled
+ *  or reversed (a reversal returns the volume to the contract). */
+export const invoiceTakesContractVolume = (inv: Pick<Invoice, 'status' | 'reversals'>): boolean =>
+  inv.status !== 'Cancelled' && !invoiceIsReversed(inv);
+
 /** Volume Taken (MT) for a contract — computed from INVOICES, never from the
  *  persisted Contract.volumeTaken. Summing invoices means a billed split that
  *  carries only a splitNo (e.g. "S03399.B29") still counts against its parent
- *  contract. Cancelled invoices are excluded. */
+ *  contract. Cancelled and reversed invoices are excluded. */
 export function computeVolumeTaken(contractNumber: string, invoices: Invoice[]): number {
   if (!contractNumber) return 0;
   return invoices
-    .filter(inv => inv.status !== 'Cancelled')
+    .filter(invoiceTakesContractVolume)
     .reduce((sum, inv) => sum + invoiceQtyForContract(inv, contractNumber), 0);
 }
 
