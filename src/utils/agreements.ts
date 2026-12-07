@@ -122,8 +122,9 @@ export function agreementCreatedDate(a: Pick<Agreement, 'id' | 'createdAt'>): st
   return ms ? local(new Date(Number(ms[1]))) : '';
 }
 
-/** The payment terms the agreement, quote and contract menus offer. */
-export const PAYMENT_TERMS_OPTIONS = ['Net 15', 'Net 30', 'Net 45', 'Net 90', '2% / Net 15'] as const;
+/** The payment terms every Payment Terms menu offers (agreement, quote,
+ *  contract, customer, vendor). Add a term here and every menu has it. */
+export const PAYMENT_TERMS_OPTIONS = ['Net 15', 'Net 30', 'Net 45', 'Net 90', 'Net 120', '2% / Net 15'] as const;
 
 /** A customer's default payment terms as the menus spell them ("30" → "Net 30"). */
 export function normalizePaymentTerms(v?: string | null): string {
