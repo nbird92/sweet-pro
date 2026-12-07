@@ -97,3 +97,27 @@ export function agreementCreatedDate(a: Pick<Agreement, 'id' | 'createdAt'>): st
   const ms = /^AGR-(\d{13})$/.exec(a.id || '');
   return ms ? local(new Date(Number(ms[1]))) : '';
 }
+
+/** The payment terms the agreement, quote and contract menus offer. */
+export const PAYMENT_TERMS_OPTIONS = ['Net 15', 'Net 30', 'Net 45', 'Net 90', '2% / Net 15'] as const;
+
+/** A customer's default payment terms as the menus spell them ("30" → "Net 30"). */
+export function normalizePaymentTerms(v?: string | null): string {
+  const t = String(v ?? '').trim();
+  return /^\d+$/.test(t) ? `Net ${t}` : t;
+}
+
+/** A booked period kept inside its agreement's Start–End (ISO yyyy-mm-dd): a
+ *  date that is blank or outside the agreement's period becomes the agreement's
+ *  (an end before the start too). A period already inside is left alone. */
+export function periodInsideAgreement(
+  a: Pick<Agreement, 'startDate' | 'endDate'>,
+  start: string,
+  end: string,
+): { start: string; end: string } {
+  const aS = (a.startDate || '').slice(0, 10), aE = (a.endDate || '').slice(0, 10);
+  const inside = (d: string) => !!d && (!aS || d >= aS) && (!aE || d <= aE);
+  const s = !inside(start) && aS ? aS : start;
+  const e = (!inside(end) || (!!s && !!end && end < s)) && aE ? aE : end;
+  return { start: s, end: e };
+}

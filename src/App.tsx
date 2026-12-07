@@ -124,7 +124,7 @@ import PageBanner from './components/PageBanner';
 import PageShell, { BannerButton, ToolbarSelect, ToolbarToggle, PageToolbar } from './components/PageShell';
 import LocationCard from './components/LocationCard';
 import { withChangeNote, noteStamp, prependNote } from './utils/contractNotes';
-import { agreementCap, agreementCapViolations, agreementContractedVolume, agreementCreatedDate, agreementIsForCustomer, agreementYieldLoss, contractsUnderAgreement, DEFAULT_AGREEMENT_YIELD_LOSS, mergedAwayContractNumbers, nextAgreementNumber } from './utils/agreements';
+import { agreementCap, agreementCapViolations, agreementContractedVolume, agreementCreatedDate, agreementIsForCustomer, agreementYieldLoss, contractsUnderAgreement, DEFAULT_AGREEMENT_YIELD_LOSS, mergedAwayContractNumbers, nextAgreementNumber, normalizePaymentTerms, PAYMENT_TERMS_OPTIONS, periodInsideAgreement } from './utils/agreements';
 import SavedQuoteBreakdown from './components/SavedQuoteBreakdown';
 import ContractToolsModal, { type ContractToolMode } from './components/ContractToolsModal';
 import { ColumnsMenu, makeColumnLayout } from './components/ColumnsMenu';
@@ -7834,7 +7834,8 @@ export default function App() {
       };
       const money = (n?: number) => `$${fmtN(Number(n) || 0, 2)}`;
       const mtNum = (n?: number) => (Number(n) > 0 ? Number(n).toLocaleString(undefined, { maximumFractionDigits: 3 }) : '');
-      const pt = (customer?.defaultPaymentTerms || '').trim();
+      // The agreement's payment terms, else the customer's default.
+      const pt = (a.paymentTerms || customer?.defaultPaymentTerms || '').trim();
       const paymentTerms = /^\d+$/.test(pt) ? `Net ${pt} days` : pt;
       const created = agreementCreatedDate(a);
       const corporateName = customer?.corporateName || customer?.name || a.customerName || '';
@@ -8473,6 +8474,7 @@ export default function App() {
           ...(num(a.yieldLoss) > 0 ? { yieldLoss: num(a.yieldLoss) } : {}),
           origin: String(a.origin || '').trim() || undefined,
           shippingTerms: String(a.shippingTerms || '').trim() || undefined,
+          paymentTerms: String(a.paymentTerms || '').trim() || undefined,
           originalVolume: num(a.originalVolume),
           active: a.active !== false,
         }));
@@ -12956,15 +12958,28 @@ export default function App() {
       label: p.productDisplayName || productNameToDisplay(p.productName) || p.productName,
       differentialCadMt: p.differentialCadMt || 0,
     }));
-    setConfig(prev => ({
-      ...prev,
-      ...(a.marginCadMt > 0 ? { refiningMarginCadMt: a.marginCadMt } : {}),
-      ...(a.oceanFreightUsdMt > 0 ? { oceanFreightUsdMt: a.oceanFreightUsdMt } : {}),
-      yieldLossMultiplier: agreementYieldLoss(a),
-      ...(a.origin && activeLocationName(a.origin) ? { origin: activeLocationName(a.origin) as any } : {}),
-      ...(a.shippingTerms ? { shippingTerms: a.shippingTerms as any } : {}),
-      ...(lines.length ? { isAddProduct: true } : {}),
-    }));
+    // The market month ("Dec 2027") holding an ISO date, when the quote offers it.
+    const monthOption = (iso: string) => contractMonthOptions.find(o => contractStartDate(o.value).slice(0, 7) === iso.slice(0, 7))?.value;
+    setConfig(prev => {
+      // Contract Start / End move inside the agreement's period only when
+      // they're outside it (a period already inside is the user's pick).
+      const curS = contractStartDate(prev.contractStartDate), curE = contractEndDate(prev.contractEndDate);
+      const period = periodInsideAgreement(a, curS, curE);
+      const startMonth = period.start !== curS ? monthOption(period.start) : undefined;
+      const endMonth = period.end !== curE ? monthOption(period.end) : undefined;
+      return {
+        ...prev,
+        ...(a.marginCadMt > 0 ? { refiningMarginCadMt: a.marginCadMt } : {}),
+        ...(a.oceanFreightUsdMt > 0 ? { oceanFreightUsdMt: a.oceanFreightUsdMt } : {}),
+        yieldLossMultiplier: agreementYieldLoss(a),
+        ...(a.origin && activeLocationName(a.origin) ? { origin: activeLocationName(a.origin) as any } : {}),
+        ...(a.shippingTerms ? { shippingTerms: a.shippingTerms as any } : {}),
+        ...(a.paymentTerms ? { paymentTerms: a.paymentTerms as any } : {}),
+        ...(startMonth ? { contractStartDate: startMonth } : {}),
+        ...(endMonth ? { contractEndDate: endMonth } : {}),
+        ...(lines.length ? { isAddProduct: true } : {}),
+      };
+    });
     if (lines.length) {
       const keys = new Set(lines.map(l => l.key));
       setQuoteProducts(prev => [...prev.filter(l => l.key && !keys.has(l.key)), ...lines]);
@@ -13927,6 +13942,47 @@ export default function App() {
   };
 
   // ── Agreements ──────────────────────────────────────────────────────────
+  /** Edit Contract → an agreement picked: the contract takes the agreement's
+   *  terms — origin, shipping / payment terms, margin, ocean freight, yield /
+   *  loss and product differentials (its lines added or updated, other lines
+   *  kept). Start / End move inside the agreement's period only when they're
+   *  blank or outside it. Save re-prices every line from the new build-up. */
+  const contractWithAgreement = (c: Contract, a: Agreement): Contract => {
+    const period = periodInsideAgreement(a, toDateInputValue(c.startDate), toDateInputValue(c.endDate));
+    const origin = a.origin ? activeLocationName(a.origin) : '';
+    const next: Contract = {
+      ...c,
+      agreementId: a.id,
+      agreementNumber: a.agreementNumber,
+      ...(period.start ? { startDate: period.start } : {}),
+      ...(period.end ? { endDate: period.end } : {}),
+      ...(origin ? { origin } : {}),
+      ...(a.shippingTerms ? { shippingTerms: a.shippingTerms } : {}),
+      ...(a.paymentTerms ? { paymentTerms: a.paymentTerms } : {}),
+      ...(a.marginCadMt > 0 ? { margin: a.marginCadMt } : {}),
+      ...(a.oceanFreightUsdMt > 0 ? { oceanFreightUsdMt: a.oceanFreightUsdMt } : {}),
+      yieldLossMultiplier: agreementYieldLoss(a),
+    };
+    const base = calcContractPrice(next).final ?? next.finalPrice;
+    const lines = [...(c.contractLines || [])];
+    const stamp = Date.now();
+    (a.products || []).filter(p => p.productKey || p.productName).forEach((p, i) => {
+      const at = lines.findIndex(cl => (p.productKey && cl.productKey) ? cl.productKey === p.productKey : cl.productName === p.productName);
+      const prev = at >= 0 ? lines[at] : undefined;
+      const diff = p.differentialCadMt || 0;
+      const line: ContractLine = {
+        id: prev?.id || `CL-${stamp}-${i}`,
+        productName: prev?.productName || p.productName,
+        ...((prev?.productKey || p.productKey) ? { productKey: prev?.productKey || p.productKey } : {}),
+        productDisplayName: prev?.productDisplayName || p.productDisplayName || productNameToDisplay(p.productName) || p.productName,
+        differentialCadMt: diff,
+        finalPriceMt: contractLinePrice(next, base, diff) ?? prev?.finalPriceMt ?? 0,
+      };
+      if (prev) lines[at] = line; else lines.push(line);
+    });
+    return lines.length ? { ...next, contractLines: lines } : next;
+  };
+
   /** Open the Add Agreement menu, with the next free number filled in. */
   const openNewAgreement = () => setEditingAgreement({
     id: `AGR-${Date.now()}`,
@@ -13981,6 +14037,7 @@ export default function App() {
       yieldLoss: agreementYieldLoss(draft),
       origin: (draft.origin || '').trim() || undefined,
       shippingTerms: (draft.shippingTerms || '').trim() || undefined,
+      paymentTerms: (draft.paymentTerms || '').trim() || undefined,
       minVolume: Number(draft.minVolume) > 0 ? Number(draft.minVolume) : undefined,
       maxVolume: Number(draft.maxVolume) > 0 ? Number(draft.maxVolume) : undefined,
       products: (draft.products || []).filter(p => p.productKey),
@@ -19981,7 +20038,7 @@ export default function App() {
       const AGREEMENT_COLS_KEY = 'agreements-table';
       const AGREEMENT_COLUMNS: Array<[string, string]> = [
         ['customerName', 'Customer Name'], ['startDate', 'Start Date'], ['endDate', 'End Date'],
-        ['origin', 'Origin'], ['shippingTerms', 'Shipping Terms'],
+        ['origin', 'Origin'], ['shippingTerms', 'Shipping Terms'], ['paymentTerms', 'Payment Terms'],
         ['marginCadMt', 'Margin (CAD/MT)'], ['oceanFreightUsdMt', 'Ocean Freight (USD/MT)'],
         ['originalVolume', 'Original Volume (MT)'], ['volumeContracted', 'Volume Contracted (MT)'],
         ['volumeRemaining', 'Volume Remaining (MT)'], ['status', 'Status'],
@@ -20041,6 +20098,7 @@ export default function App() {
           { header: 'End Date', key: 'endDate' },
           { header: 'Origin', key: 'origin' },
           { header: 'Shipping Terms', key: 'shippingTerms' },
+          { header: 'Payment Terms', key: 'paymentTerms' },
           { header: 'Margin (CAD/MT)', key: 'marginCadMt', format: 'number' },
           { header: 'Ocean Freight (USD/MT)', key: 'oceanFreightUsdMt', format: 'number' },
           { header: 'Original Volume (MT)', key: 'originalVolume', format: 'number' },
@@ -20131,6 +20189,7 @@ export default function App() {
                   {showAgrCol('endDate') && <SortableHeader label="End Date" sortKey="endDate" currentSort={sortConfig} onSort={handleSort} />}
                   {showAgrCol('origin') && <SortableHeader label="Origin" sortKey="origin" currentSort={sortConfig} onSort={handleSort} />}
                   {showAgrCol('shippingTerms') && <SortableHeader label="Shipping Terms" sortKey="shippingTerms" currentSort={sortConfig} onSort={handleSort} />}
+                  {showAgrCol('paymentTerms') && <SortableHeader label="Payment Terms" sortKey="paymentTerms" currentSort={sortConfig} onSort={handleSort} />}
                   {showAgrCol('marginCadMt') && <SortableHeader label="Margin (CAD/MT)" sortKey="marginCadMt" currentSort={sortConfig} onSort={handleSort} />}
                   {showAgrCol('oceanFreightUsdMt') && <SortableHeader label="Ocean Freight (USD/MT)" sortKey="oceanFreightUsdMt" currentSort={sortConfig} onSort={handleSort} />}
                   {showAgrCol('originalVolume') && <SortableHeader label="Original Volume (MT)" sortKey="originalVolume" currentSort={sortConfig} onSort={handleSort} />}
@@ -20160,6 +20219,7 @@ export default function App() {
                       {showAgrCol('endDate') && <td className="p-3 text-xs border-r border-[#141414]/10">{a.endDate || '—'}</td>}
                       {showAgrCol('origin') && <td className="p-3 text-xs border-r border-[#141414]/10">{a.origin || '—'}</td>}
                       {showAgrCol('shippingTerms') && <td className="p-3 text-xs border-r border-[#141414]/10">{a.shippingTerms || '—'}</td>}
+                      {showAgrCol('paymentTerms') && <td className="p-3 text-xs border-r border-[#141414]/10">{a.paymentTerms || '—'}</td>}
                       {showAgrCol('marginCadMt') && <td className="p-3 text-xs border-r border-[#141414]/10 font-mono">{a.marginCadMt ? `$${fmtN(a.marginCadMt, 2)}` : '—'}</td>}
                       {showAgrCol('oceanFreightUsdMt') && <td className="p-3 text-xs border-r border-[#141414]/10 font-mono">{a.oceanFreightUsdMt ? `USD $${fmtN(a.oceanFreightUsdMt, 2)}` : '—'}</td>}
                       {showAgrCol('originalVolume') && <td className="p-3 text-xs border-r border-[#141414]/10">{fmtN(a.originalVolume, 2)}</td>}
@@ -21077,7 +21137,7 @@ export default function App() {
                   </select>
                   {sel && (
                     <div className="text-[10px] opacity-70 leading-relaxed">
-                      Margin <b>{sel.marginCadMt ? `CAD $${fmtN(sel.marginCadMt, 2)}/MT` : '—'}</b> · Ocean Freight <b>{sel.oceanFreightUsdMt ? `USD $${fmtN(sel.oceanFreightUsdMt, 2)}/MT` : '—'}</b> · Yield / Loss <b>{agreementYieldLoss(sel)}</b>{sel.origin ? <> · Origin <b>{sel.origin}</b></> : null}{sel.shippingTerms ? <> · <b>{sel.shippingTerms}</b></> : null} · {(sel.products || []).length} product{(sel.products || []).length === 1 ? '' : 's'}
+                      Margin <b>{sel.marginCadMt ? `CAD $${fmtN(sel.marginCadMt, 2)}/MT` : '—'}</b> · Ocean Freight <b>{sel.oceanFreightUsdMt ? `USD $${fmtN(sel.oceanFreightUsdMt, 2)}/MT` : '—'}</b> · Yield / Loss <b>{agreementYieldLoss(sel)}</b>{sel.origin ? <> · Origin <b>{sel.origin}</b></> : null}{sel.shippingTerms ? <> · <b>{sel.shippingTerms}</b></> : null}{sel.paymentTerms ? <> · <b>{sel.paymentTerms}</b></> : null} · {(sel.products || []).length} product{(sel.products || []).length === 1 ? '' : 's'}
                       {selLeft !== null && <> · <b className={selLeft < (config.volumeMt || 0) ? 'text-red-700' : ''}>{fmtN(selLeft, 2)} MT</b> left to book</>}
                     </div>
                   )}
@@ -27682,7 +27742,8 @@ export default function App() {
                             value={ec.agreementId || ''}
                             onChange={(e) => {
                               const a = agreements.find(x => x.id === e.target.value);
-                              if (a) setEditingContract({ ...ec, agreementId: a.id, agreementNumber: a.agreementNumber });
+                              // The agreement's terms fill the contract (see contractWithAgreement).
+                              if (a) setEditingContract(contractWithAgreement(ec, a));
                               else { const { agreementId: _id, agreementNumber: _num, ...rest } = ec; setEditingContract(rest as Contract); }
                             }}
                             className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
@@ -27694,6 +27755,7 @@ export default function App() {
                               return <option key={a.id} value={a.id}>{a.agreementNumber}{a.active === false ? ' (inactive)' : ''}{l !== null ? ` · ${fmtN(l, 2)} MT available` : ''}</option>;
                             })}
                           </select>
+                          <div className="text-[10px] opacity-50">Picking an agreement fills its origin, shipping and payment terms, margin, ocean freight, yield / loss and product differentials.</div>
                           {cur && curLeft !== null && (ec.contractVolume || 0) > curLeft + 1e-6 && (
                             <div className="text-[10px] font-bold text-red-700">{fmtN(ec.contractVolume || 0, 2)} MT is more than agreement {cur.agreementNumber} allows for this contract ({fmtN(curLeft, 2)} MT).</div>
                           )}
@@ -28283,7 +28345,12 @@ export default function App() {
                       value={ea.customerId || (ea.customerName ? `__name:${ea.customerName}` : '')}
                       onChange={(e) => {
                         const c = customers.find(x => x.id === e.target.value);
-                        if (c) set({ customerId: c.id, customerName: c.name, ...(!ea.origin && activeLocationName(c.defaultLocation) ? { origin: activeLocationName(c.defaultLocation) } : {}) });
+                        if (c) set({
+                          customerId: c.id, customerName: c.name,
+                          // Empty fields take the customer's defaults.
+                          ...(!ea.origin && activeLocationName(c.defaultLocation) ? { origin: activeLocationName(c.defaultLocation) } : {}),
+                          ...(!ea.paymentTerms && normalizePaymentTerms(c.defaultPaymentTerms) ? { paymentTerms: normalizePaymentTerms(c.defaultPaymentTerms) } : {}),
+                        });
                       }}
                       className={field}
                     >
@@ -28300,6 +28367,8 @@ export default function App() {
                     <label className="text-[10px] uppercase font-bold opacity-50">End Date</label>
                     <input type="date" value={ea.endDate || ''} onChange={(e) => set({ endDate: e.target.value })} className={field} />
                   </div>
+                </div>
+                <div className="grid grid-cols-3 gap-6">
                   <div className="space-y-1">
                     <label className="text-[10px] uppercase font-bold opacity-50">Origin</label>
                     {/* Active locations (Locations table); a saved inactive one stays as a fallback option. */}
@@ -28325,6 +28394,15 @@ export default function App() {
                       {ea.shippingTerms && !shippingTermsList.some(t => t.name === ea.shippingTerms) && (
                         <option value={ea.shippingTerms}>{ea.shippingTerms}</option>
                       )}
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] uppercase font-bold opacity-50">Payment Terms</label>
+                    {/* Same choices as the Customer Quote and Edit Contract. */}
+                    <select value={ea.paymentTerms || ''} onChange={(e) => set({ paymentTerms: e.target.value || undefined })} className={field}>
+                      <option value="">Select...</option>
+                      {PAYMENT_TERMS_OPTIONS.map(t => <option key={t} value={t}>{t}</option>)}
+                      {ea.paymentTerms && !(PAYMENT_TERMS_OPTIONS as readonly string[]).includes(ea.paymentTerms) && <option value={ea.paymentTerms}>{ea.paymentTerms}</option>}
                     </select>
                   </div>
                 </div>
@@ -29728,6 +29806,7 @@ export default function App() {
                 oceanFreightUsdMt: 0,
                 yieldLoss: DEFAULT_AGREEMENT_YIELD_LOSS,
                 origin: activeLocationName(c?.defaultLocation) || undefined,
+                paymentTerms: normalizePaymentTerms(c?.defaultPaymentTerms) || undefined,
                 originalVolume: 0,
                 products: [],
                 active: true,

@@ -438,6 +438,8 @@ export interface Agreement {
   origin?: string;
   /** Shipping terms, from the Shipping Terms table (Supply Chain page). */
   shippingTerms?: string;
+  /** Payment terms (PAYMENT_TERMS_OPTIONS, e.g. "Net 30", "2% / Net 15"). */
+  paymentTerms?: string;
   originalVolume: number;
   minVolume?: number;
   maxVolume?: number;
