@@ -134,7 +134,7 @@ import { normalizeDemurrage, priceDemurrage, indexDemurrageSources, DEMURRAGE_CL
 import { syncShipmentScheduleSheet, parseCSV, type SyncResult as SheetSyncResult } from './utils/googleSheetsSync';
 import SalesForecastSummary, { computeSalesForecastSummary, salesForecastExportRows } from './components/SalesForecastSummary';
 import { itasNamesOf, itasNamesLabel, splitItasNames, withItasNames } from './utils/customerItas';
-import { calcContractPrice, DEFAULT_YIELD_LOSS } from './utils/contractPriceCalc';
+import { calcContractPrice, DEFAULT_YIELD_LOSS, storedPriceWithCharge } from './utils/contractPriceCalc';
 import { lineDifferentials, contractLinePrice, isUsdContract } from './utils/contractLines';
 import { fixPastYear } from './utils/pastYear';
 import { EASTERN_TZ, TIME_ZONE_OPTIONS, browserTimeZone, isValidTimeZone, convertWallTime, tzShort, guessLocationTimeZone, normalizeTimeZone } from './utils/timeZones';
@@ -5010,6 +5010,8 @@ export default function App() {
           const deliveredFreight = parseFloat(entry.deliveredfreight || entry.freight || '0') || 0;
           const exportDuty = parseFloat(entry.exportduty || entry.duty || '0') || 0;
           const palletCharge = parseFloat(entry.palletcharge || '0') || 0;
+          const customChargeCadMt = parseFloat(entry.customchargecadmt || '0') || 0;
+          const customChargeLabel = (entry.customchargelabel || '').trim();
           const paymentTerms = entry.paymentterms || '';
           const palletType = entry.pallettype || '';
           const margin = parseFloat(entry.margin || '0') || 0;
@@ -5052,6 +5054,8 @@ export default function App() {
               deliveredFreight: deliveredFreight || c.deliveredFreight,
               exportDuty: exportDuty || c.exportDuty,
               palletCharge: palletCharge || c.palletCharge,
+              customChargeCadMt: customChargeCadMt || c.customChargeCadMt,
+              customChargeLabel: customChargeLabel || c.customChargeLabel,
               paymentTerms: paymentTerms || c.paymentTerms,
               palletType: (palletType || c.palletType) as any,
               margin: margin || c.margin,
@@ -5098,6 +5102,8 @@ export default function App() {
             deliveredFreight: deliveredFreight || undefined,
             exportDuty: exportDuty || undefined,
             palletCharge: palletCharge || undefined,
+            customChargeCadMt: customChargeCadMt || undefined,
+            customChargeLabel: customChargeLabel || undefined,
             paymentTerms: paymentTerms || undefined,
             palletType: (palletType || undefined) as any,
             margin: margin || undefined,
@@ -19431,7 +19437,7 @@ export default function App() {
       const contractsRemaining = filteredContracts.length - visibleContracts.length;
       const inactiveCount = contracts.filter(c => c.active === false).length;
 
-      const contractCsvHeaders = ['contractNumber', 'status', 'customerNumber', 'customerName', 'itasName', 'contractDate', 'contractVolume', 'volumeTaken', 'startDate', 'endDate', 'skuName', 'origin', 'destination', 'Price/MT', 'currency', 'fxRate', 'rawPriceUsdMt', 'oceanFreightUsdMt', 'deliveredFreight', 'exportDuty', 'palletCharge', 'margin', 'shippingTerms', 'paymentTerms', 'palletType', 'notes'];
+      const contractCsvHeaders = ['contractNumber', 'status', 'customerNumber', 'customerName', 'itasName', 'contractDate', 'contractVolume', 'volumeTaken', 'startDate', 'endDate', 'skuName', 'origin', 'destination', 'Price/MT', 'currency', 'fxRate', 'rawPriceUsdMt', 'oceanFreightUsdMt', 'deliveredFreight', 'exportDuty', 'palletCharge', 'customChargeCadMt', 'customChargeLabel', 'margin', 'shippingTerms', 'paymentTerms', 'palletType', 'notes'];
       const contractExportSheets = (): SheetSpec[] => [{
         sheetName: 'Contracts',
         title: 'Contract Management',
@@ -19983,6 +19989,12 @@ export default function App() {
                                   <label className="text-[10px] uppercase font-bold opacity-50">Pallet Charge</label>
                                   <div className="text-xs font-bold">{c.palletCharge ? `$${fmtN(c.palletCharge, 2)}/MT` : '—'}</div>
                                 </div>
+                                {!!c.customChargeCadMt && (
+                                  <div className="space-y-1">
+                                    <label className="text-[10px] uppercase font-bold opacity-50">{c.customChargeLabel || 'Custom Charge'}</label>
+                                    <div className="text-xs font-bold">CAD ${fmtN(c.customChargeCadMt, 2)}/MT</div>
+                                  </div>
+                                )}
                                 <div className="space-y-1">
                                   <label className="text-[10px] uppercase font-bold opacity-50">FX Rate</label>
                                   <div className="text-xs font-bold">{fmtN(c.fxRate, 2) || '—'}</div>
@@ -27762,19 +27774,22 @@ export default function App() {
                     const cur = editingContract.currency || '';
                     const money = (v?: number) => (v === undefined ? '—' : `${cur ? cur + ' ' : ''}$${v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
                     const changed = pc.complete && Math.abs((pc.final ?? 0) - (editingContract.finalPrice || 0)) >= 0.005;
+                    // Incomplete build-up: the stored price, moved by a changed custom charge.
+                    const storedNow = pc.complete ? null : storedPriceWithCharge(editingContract, contracts.find(c => c.id === editingContract.id));
+                    const storedMoved = storedNow !== null && Math.abs(storedNow - (editingContract.finalPrice || 0)) >= 0.005;
                     return (
                       <>
                         <div className="space-y-1">
                           <label className="text-[10px] uppercase font-bold opacity-50">Final Price (per MT) <span className="text-[8px] opacity-60">calculated</span></label>
                           <div className={`w-full border p-3 text-sm font-mono font-bold ${pc.complete ? 'bg-emerald-50 border-emerald-700' : 'bg-gray-100 border-[#141414]/30 text-gray-600'}`}
-                            title="Bulk Base + Delivered Freight + Export Duty + Pallet Charge, × 1.02 on 2% / Net 15">
-                            {pc.complete ? money(pc.final) : money(editingContract.finalPrice || undefined)}
+                            title="Bulk Base + Delivered Freight + Export Duty + Pallet Charge + Custom Charge, × 1.02 on 2% / Net 15">
+                            {pc.complete ? money(pc.final) : money((storedNow ?? editingContract.finalPrice) || undefined)}
                           </div>
                           {pc.complete && changed && (
                             <div className="text-[10px] text-emerald-800">Was {money(editingContract.finalPrice || undefined)} — saves as {money(pc.final)}.</div>
                           )}
                           {!pc.complete && (
-                            <div className="text-[10px] text-amber-700">Not calculated — fill in {pc.missing.join(', ')}. The stored price is kept.</div>
+                            <div className="text-[10px] text-amber-700">Not calculated — fill in {pc.missing.join(', ')}. The stored price is kept{storedMoved ? <>, plus the custom charge change: was {money(editingContract.finalPrice || undefined)}, saves as {money(storedNow!)}</> : null}{storedNow === null ? <> — enter the FX Rate to convert the custom charge (CAD) to USD</> : null}.</div>
                           )}
                         </div>
                         <div className="space-y-1">
@@ -28037,6 +28052,26 @@ export default function App() {
                     />
                   </div>
                   <div className="space-y-1">
+                    <label className="text-[10px] uppercase font-bold opacity-50">Custom Charge (CAD/MT)</label>
+                    {/* Added to the price per MT (÷ FX on a USD contract), e.g. a BonSucro charge. */}
+                    <DecimalInput
+                      value={editingContract.customChargeCadMt || undefined}
+                      onValue={(v) => setEditingContract({ ...editingContract, customChargeCadMt: v ? v : undefined })}
+                      placeholder="0"
+                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none placeholder:text-gray-400"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] uppercase font-bold opacity-50">Custom Charge — Description</label>
+                    <input
+                      type="text"
+                      value={editingContract.customChargeLabel || ''}
+                      onChange={(e) => setEditingContract({ ...editingContract, customChargeLabel: e.target.value || undefined })}
+                      placeholder="e.g. BonSucro"
+                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none placeholder:text-gray-400 placeholder:italic"
+                    />
+                  </div>
+                  <div className="space-y-1">
                     <label className="text-[10px] uppercase font-bold opacity-50">Volume Taken (MT) <span className="text-[8px] opacity-40">(table shows invoiced total)</span></label>
                     <DecimalInput
                       value={editingContract.volumeTaken || undefined}
@@ -28233,8 +28268,14 @@ export default function App() {
                       // Prices come from the pricing fields (no live market data).
                       // An incomplete build-up keeps the stored prices.
                       const pc = calcContractPrice(editingContract);
+                      // Incomplete build-up: the stored price, moved by a changed custom charge.
+                      const storedNow = pc.complete ? null : storedPriceWithCharge(editingContract, before);
+                      if (!pc.complete && storedNow === null) {
+                        setErrorBox('Enter this contract\'s FX Rate first. The custom charge is in CAD, and a USD contract needs its FX rate to convert it.');
+                        return;
+                      }
                       // Lines: Final Price + CAD differential (÷ FX on a USD contract).
-                      const effFinal = pc.complete ? pc.final! : (editingContract.finalPrice || 0);
+                      const effFinal = pc.complete ? pc.final! : (storedNow ?? (editingContract.finalPrice || 0));
                       const repriced = editingContract.contractLines?.length
                         ? editingContract.contractLines.map(l => {
                             const lp = contractLinePrice(editingContract, effFinal, l.differentialCadMt || 0);
@@ -28243,7 +28284,7 @@ export default function App() {
                         : undefined;
                       const priced: Contract = {
                         ...editingContract,
-                        ...(pc.complete ? { finalPrice: pc.final!, bulkBasePrice: pc.bulkBase! } : {}),
+                        ...(pc.complete ? { finalPrice: pc.final!, bulkBasePrice: pc.bulkBase! } : { finalPrice: effFinal }),
                         ...(repriced ? { contractLines: repriced } : {}),
                       };
                       const edited: Contract = { ...priced, contractNumber: newCn, endDate: contractEndDate(editingContract.endDate) };
@@ -28789,7 +28830,8 @@ export default function App() {
                       <tr className="bg-[#F9F9F9]">
                         <td className="px-4 py-2 opacity-70">Margin (CAD/MT)</td>
                         <td className="px-4 py-2 text-right font-bold">{selectedContractDetail.margin ? `$${fmtN(selectedContractDetail.margin, 2)}` : '—'}</td>
-                        <td className="px-4 py-2" colSpan={2}></td>
+                        <td className="px-4 py-2 opacity-70">{selectedContractDetail.customChargeLabel ? `${selectedContractDetail.customChargeLabel} (CAD/MT)` : 'Custom Charge (CAD/MT)'}</td>
+                        <td className="px-4 py-2 text-right font-bold">{selectedContractDetail.customChargeCadMt ? `$${fmtN(selectedContractDetail.customChargeCadMt, 2)}` : '—'}</td>
                       </tr>
                       {/* Product differentials folded into the breakdown: each
                           contract line adjusts the base Final Price by its own
@@ -32016,6 +32058,7 @@ export default function App() {
                               ['Delivered Freight', money(c.deliveredFreight)],
                               ['Export Duty', money(c.exportDuty)],
                               ['Pallet Charge', money(c.palletCharge)],
+                              ...(c.customChargeCadMt ? [[`${c.customChargeLabel || 'Custom Charge'} (CAD)`, money(c.customChargeCadMt)] as [string, string]] : []),
                               ['Base Price', `${cur} $${fmtN(pr.base, 2)}/MT`],
                               [pr.source === 'contract' ? 'Contract Differential' : 'Default Differential', `${pr.differential >= 0 ? '+' : '−'}$${fmtN(Math.abs(pr.differential), 2)}/MT`],
                               ['Price for this Product', `${cur} $${fmtN(pr.price, 2)}/MT`],

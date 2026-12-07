@@ -377,6 +377,11 @@ export interface Contract {
   palletCharge?: number;
   paymentTerms?: string; // Payment terms (e.g. "Net 30", "2% / Net 15")
   palletType?: 'CHEP' | 'One Way' | '';
+  /** A custom charge added to the price per MT, always entered in CAD/MT
+   *  (e.g. a BonSucro charge) — ÷ FX on a USD contract. */
+  customChargeCadMt?: number;
+  /** What the custom charge is for ("BonSucro"); shown with the charge. */
+  customChargeLabel?: string;
   margin?: number; // Margin in CAD/MT
   /** Delivered contract (the Customer Quote's Delivered toggle). Unset on older
    *  contracts: derived from delivered freight / delivered shipping terms. */

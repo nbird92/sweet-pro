@@ -30,6 +30,8 @@ const FIELDS: Array<[keyof Contract, string, Kind]> = [
   ['deliveredFreight', 'Delivered Freight (/MT)', 'money'],
   ['exportDuty', 'Export Duty (/MT)', 'money'],
   ['palletCharge', 'Pallet Charge (/MT)', 'money'],
+  ['customChargeLabel', 'Custom Charge', 'text'],
+  ['customChargeCadMt', 'Custom Charge (CAD/MT)', 'money'],
   ['palletType', 'Pallet Type', 'text'],
   ['origin', 'Origin', 'text'],
   ['destination', 'Destination', 'text'],
