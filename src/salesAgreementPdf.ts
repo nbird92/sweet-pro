@@ -3,27 +3,31 @@ import autoTable from 'jspdf-autotable';
 import { renderTemplateGridInto } from './templateGridPdf';
 import { docTemplate } from './docTemplates';
 
-/** Everything the Sales Contract draws from one contract. `tokens` are the
- *  "Sales Contract" template's {{tokens}} (case-insensitive); `items` fill any
- *  {{item_…}} row the template has (one per contract product line); `fields`
+/** Everything a Sales Contract (one contract) or Sales Agreement (one
+ *  agreement) draws. `tokens` are the template's {{tokens}} (case-insensitive);
+ *  `items` fill any {{item_…}} row the template has (one per product); `fields`
  *  drive the built-in layout used when the template isn't loaded. */
 export interface SalesAgreementData {
   tokens: Record<string, string>;
   items: Array<Record<string, string>>;
   fields: Array<{ label: string; value: string }>;
   filename: string;
+  /** Which template draws it: 'salesContract' (default) or 'salesAgreement'. */
+  templateKey?: 'salesContract' | 'salesAgreement';
+  /** Heading of the built-in layout (default "Sales Contract"). */
+  title?: string;
 }
 
 /**
- * Build the Sales Contract PDF for a contract.
- * When the "Sales Contract" template (QA Templates table) is loaded, the page
- * is drawn FROM THE TEMPLATE with its {{tokens}} filled — the agreement's
- * wording (force majeure, governing law, …) lives in the template sheet, never
- * in the code. Otherwise a plain built-in summary of the terms is drawn.
+ * Build the Sales Contract PDF for a contract, or the Sales Agreement PDF for
+ * an agreement. When the document's template (QA Templates table) is loaded,
+ * the page is drawn FROM THE TEMPLATE with its {{tokens}} filled — the wording
+ * (pricing formula, force majeure, governing law, …) lives in the template
+ * sheet, never in the code. Otherwise a plain built-in summary is drawn.
  */
 export function generateSalesAgreementPdf(d: SalesAgreementData): { blobUrl: string; blob: Blob; filename: string; fromTemplate: boolean } {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'letter' });
-  const tpl = docTemplate('salesAgreement');
+  const tpl = docTemplate(d.templateKey || 'salesContract');
   if (tpl) {
     // Long legal document: full page width, continued onto further pages.
     renderTemplateGridInto(doc, tpl.grid, { tokens: d.tokens, items: d.items, logoDataUrl: tpl.logo, paginate: true });
@@ -31,7 +35,7 @@ export function generateSalesAgreementPdf(d: SalesAgreementData): { blobUrl: str
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(20);
     doc.setTextColor('#141414');
-    doc.text('Sales Contract', 14, 20);
+    doc.text(d.title || 'Sales Contract', 14, 20);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
     doc.text('Sucro Canada', 14, 26);

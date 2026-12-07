@@ -432,6 +432,8 @@ export interface Agreement {
   endDate: string;
   marginCadMt: number;
   oceanFreightUsdMt: number;
+  /** Yield / Loss multiplier on the raws (default 1.08 — see agreementYieldLoss). */
+  yieldLoss?: number;
   originalVolume: number;
   minVolume?: number;
   maxVolume?: number;

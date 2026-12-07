@@ -79,3 +79,21 @@ export function nextAgreementNumber(existing: Array<string | undefined | null>):
   }
   return `${AGREEMENT_PREFIX}${String(max + 1).padStart(5, '0')}`;
 }
+
+/** Yield / Loss on a new agreement, and on any agreement saved before it had one. */
+export const DEFAULT_AGREEMENT_YIELD_LOSS = 1.08;
+/** The agreement's Yield / Loss multiplier (the default when none is set). */
+export function agreementYieldLoss(a: Pick<Agreement, 'yieldLoss'>): number {
+  const n = Number(a.yieldLoss);
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_AGREEMENT_YIELD_LOSS;
+}
+
+/** The date an agreement was created (ISO yyyy-mm-dd, local): its createdAt,
+ *  else the timestamp in its AGR-<ms> id. '' when neither is known. */
+export function agreementCreatedDate(a: Pick<Agreement, 'id' | 'createdAt'>): string {
+  const local = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const at = new Date(a.createdAt || '');
+  if (a.createdAt && !isNaN(at.getTime())) return local(at);
+  const ms = /^AGR-(\d{13})$/.exec(a.id || '');
+  return ms ? local(new Date(Number(ms[1]))) : '';
+}

@@ -121,7 +121,7 @@ import PageBanner from './components/PageBanner';
 import PageShell, { BannerButton, ToolbarSelect, ToolbarToggle, PageToolbar } from './components/PageShell';
 import LocationCard from './components/LocationCard';
 import { withChangeNote, noteStamp, prependNote } from './utils/contractNotes';
-import { agreementCap, agreementCapViolations, agreementContractedVolume, agreementIsForCustomer, contractsUnderAgreement, mergedAwayContractNumbers, nextAgreementNumber } from './utils/agreements';
+import { agreementCap, agreementCapViolations, agreementContractedVolume, agreementCreatedDate, agreementIsForCustomer, agreementYieldLoss, contractsUnderAgreement, DEFAULT_AGREEMENT_YIELD_LOSS, mergedAwayContractNumbers, nextAgreementNumber } from './utils/agreements';
 import SavedQuoteBreakdown from './components/SavedQuoteBreakdown';
 import ContractToolsModal, { type ContractToolMode } from './components/ContractToolsModal';
 import { ColumnsMenu, makeColumnLayout } from './components/ColumnsMenu';
@@ -379,6 +379,10 @@ const MONTH_ABBR_TO_NUM: Record<string, string> = {
   jan: '01', feb: '02', mar: '03', apr: '04', may: '05', jun: '06',
   jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12',
 };
+/** The agreements' Sales Agreement template sheet (Google Sheets). A QA
+ *  Templates entry on this sheet supplies its logo; without one it still draws. */
+const SALES_AGREEMENT_SHEET_ID = '1jPXVPC4JIgJi1F3S21v7vt5kVCBiciMe6jSwLyEkSGo';
+
 /** Coerce a stored date string into the strict yyyy-MM-dd an <input type="date">
  *  requires. Sheet-imported dates are often free-form ("Aug 2026", "8/1/2026"),
  *  and feeding those to a date input both blanks the field AND logs
@@ -1068,6 +1072,8 @@ export default function App() {
   };
   const [generatingOrderConfirmation, setGeneratingOrderConfirmation] = useState<string | null>(null);
   const [pdfPreview, setPdfPreview] = useState<{ url: string; filename: string; templateType?: string; title?: string; templateId?: string;
+    // The template's sheet when it isn't in the QA Templates table (Template link).
+    templateUrl?: string; templateName?: string;
     // Set for previews that can be emailed (Sales Contract): the Send to Customer menu.
     email?: { blob: Blob; customerIds: string[]; title: string; subject: string; intro: string[] } } | null>(null);
   const [pdfEmailOpen, setPdfEmailOpen] = useState(false);
@@ -7484,10 +7490,23 @@ export default function App() {
   // borders, fonts) once — on start and whenever the Templates table changes —
   // and register it so every document is DRAWN like its template, instantly.
   // Template edits therefore show after a refresh.
-  const salesAgreementTemplate = useMemo(
-    () => qaTemplates.find(t => /sales\s*(contract|agreement)/i.test(t.name || '') && (t.googleSheetUrl || '').trim()),
-    [qaTemplates],
-  );
+  // A contract's Sales Contract: the template named "…sales contract…", else the
+  // older "…sales agreement…" one (when it isn't the agreements' template).
+  const salesAgreementTemplate = useMemo(() => {
+    const has = (t: QATemplate) => !!(t.googleSheetUrl || '').trim();
+    return qaTemplates.find(t => has(t) && /sales\s*contract/i.test(t.name || ''))
+      || qaTemplates.find(t => has(t) && /sales\s*agreement/i.test(t.name || '') && extractSheetId(t.googleSheetUrl) !== SALES_AGREEMENT_SHEET_ID);
+  }, [qaTemplates]);
+  // An agreement's Sales Agreement: the QA template on its sheet, else one named
+  // "…sales agreement…" once the contract one is named "…sales contract…", else
+  // the sheet itself (drawn even before it's added to the QA Templates table).
+  const agreementDocTemplate = useMemo((): QATemplate => {
+    const has = (t: QATemplate) => !!(t.googleSheetUrl || '').trim();
+    const contractNamed = qaTemplates.some(t => has(t) && /sales\s*contract/i.test(t.name || ''));
+    return qaTemplates.find(t => has(t) && extractSheetId(t.googleSheetUrl) === SALES_AGREEMENT_SHEET_ID)
+      || (contractNamed ? qaTemplates.find(t => has(t) && /sales\s*agreement/i.test(t.name || '')) : undefined)
+      || { id: 'builtin-sales-agreement', name: 'Sales Agreement', type: 'Other', googleSheetUrl: `https://docs.google.com/spreadsheets/d/${SALES_AGREEMENT_SHEET_ID}/edit`, createdAt: '', updatedAt: '' };
+  }, [qaTemplates]);
   const docTemplatePicks = useMemo(() => {
     const byType = (type: string) => qaTemplates.find(t => (t.type || '') === type && (t.googleSheetUrl || '').trim());
     const picks: Partial<Record<DocTemplateKey, QATemplate | undefined>> = {
@@ -7503,7 +7522,9 @@ export default function App() {
       sampleRequest: byType('Sample Request')
         || qaTemplates.find(t => /sample/i.test(t.name || '') && (t.googleSheetUrl || '').trim()),
       // The Sales Contract: any template named "…sales contract…" (or the old "…sales agreement…").
-      salesAgreement: salesAgreementTemplate,
+      salesContract: salesAgreementTemplate,
+      // The agreements' Sales Agreement.
+      salesAgreement: agreementDocTemplate,
     };
     return picks;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -7772,6 +7793,100 @@ export default function App() {
     } catch (e: any) {
       console.error('Generate sales contract failed:', e);
       setErrorBox('Failed to generate the sales contract: ' + (e.message || 'Unknown error'));
+    }
+  };
+
+  /** Agreements-table action: build the agreement's Sales Agreement from the
+   *  Sales Agreement template and open it in the same preview as the Sales
+   *  Contract (Send to Customer, Download PDF, Template). */
+  const handleGenerateAgreementDoc = (a: Agreement) => {
+    try {
+      const up = (v?: string) => (v || '').trim().toUpperCase();
+      const customer = (a.customerId && customers.find(x => x.id === a.customerId))
+        || customers.find(x => up(x.name) === up(a.customerName));
+      const twoLine = (street?: string, city?: string, prov?: string, postal?: string) => {
+        const cityLine = [[city, prov].filter(Boolean).join(', '), postal].filter(Boolean).join(' ');
+        return [street, cityLine].filter(x => (x || '').trim()).join('\n');
+      };
+      const money = (n?: number) => `$${fmtN(Number(n) || 0, 2)}`;
+      const mtNum = (n?: number) => (Number(n) > 0 ? Number(n).toLocaleString(undefined, { maximumFractionDigits: 3 }) : '');
+      const pt = (customer?.defaultPaymentTerms || '').trim();
+      const paymentTerms = /^\d+$/.test(pt) ? `Net ${pt} days` : pt;
+      const created = agreementCreatedDate(a);
+      const corporateName = customer?.corporateName || customer?.name || a.customerName || '';
+      const customerAddress = customer ? twoLine(customer.address, customer.city, customer.province, customer.postalCode) : '';
+      const original = Number(a.originalVolume) || 0;
+      const maxVol = Number(a.maxVolume) > 0 ? Number(a.maxVolume) : original;
+      const minVol = Number(a.minVolume) > 0 ? Number(a.minVolume) : original;
+      const yieldLoss = agreementYieldLoss(a);
+      const productName = (p: AgreementProduct) => p.productDisplayName || productNameToDisplay(p.productName) || p.productName || '';
+      const products = (a.products || []).filter(p => p.productKey || p.productName);
+      // Keys are case-insensitive ({{margin_CAD}} = margin_cad). Volumes: the
+      // template words "…({{minimum_volume}} MT)", but not after
+      // {{agreement_volume}} / {{max_volume}}, so those two carry " MT".
+      const tokens: Record<string, string> = {
+        agreement_no: a.agreementNumber || '', agreement_number: a.agreementNumber || '',
+        agreement_date: longDate(created), date: longDate(created),
+        agreement_start_date: longDate(a.startDate), agreement_end_date: longDate(a.endDate),
+        start_date: longDate(a.startDate), end_date: longDate(a.endDate),
+        agreement_volume: original ? `${mtNum(original)} MT` : '', original_volume: mtNum(original),
+        max_volume: maxVol ? `${mtNum(maxVol)} MT` : '', maximum_volume: mtNum(maxVol),
+        minimum_volume: mtNum(minVol), min_volume: mtNum(minVol),
+        product: products.map(productName).join(', '), products: products.map(productName).join(', '),
+        ocean_freight: money(a.oceanFreightUsdMt), ocean_freight_usd: money(a.oceanFreightUsdMt), raw_freight: money(a.oceanFreightUsdMt),
+        yield_loss: yieldLoss.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 }),
+        margin_cad: money(a.marginCadMt), margin: money(a.marginCadMt), refining_margin: money(a.marginCadMt),
+        payment_terms: paymentTerms,
+        customer_corporate_name: corporateName, corporate_name: corporateName,
+        customer_name: customer?.name || a.customerName || '', customer_number: customer?.customerNumber || '',
+        corporate_address: customerAddress, customer_address: customerAddress,
+      };
+      // One item per agreement product, for templates with an {{item_…}} table.
+      const items = products.map(p => ({
+        product: productName(p),
+        differential: `${(p.differentialCadMt || 0) < 0 ? '−' : ''}$${fmtN(Math.abs(p.differentialCadMt || 0), 2)}`,
+        price_mt: '',
+      }));
+      const fields = [
+        { label: 'Agreement No.', value: tokens.agreement_no },
+        { label: 'Date', value: tokens.agreement_date },
+        { label: 'Customer', value: [corporateName, customerAddress].filter(Boolean).join('\n') },
+        { label: 'Shipment Period', value: a.startDate || a.endDate ? `${tokens.agreement_start_date || '…'} to ${tokens.agreement_end_date || '…'}` : '' },
+        { label: 'Volume', value: `${tokens.agreement_volume}${maxVol && maxVol !== original ? ` up to a maximum of ${tokens.max_volume}` : ''}` },
+        { label: 'Minimum Volume', value: minVol ? `${tokens.minimum_volume} MT` : '' },
+        { label: 'Product(s)', value: products.map(productName).join('\n') },
+        { label: 'Raw Freight (USD/MT)', value: tokens.ocean_freight },
+        { label: 'Yield / Loss', value: tokens.yield_loss },
+        { label: 'Refining Margin (CAD/MT)', value: tokens.margin_cad },
+        { label: 'Payment Terms', value: paymentTerms },
+      ];
+      const safe = (v: string) => v.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+      const filename = `SalesAgreement_${safe(a.agreementNumber || 'draft')}_${safe(corporateName)}.pdf`;
+      const { blobUrl, blob } = generateSalesAgreementPdf({ tokens, items, fields, filename, templateKey: 'salesAgreement', title: 'Sales Agreement' });
+      if (pdfPreview?.url) URL.revokeObjectURL(pdfPreview.url);
+      const greetName = customer?.name || a.customerName || corporateName;
+      const inQa = qaTemplates.some(t => t.id === agreementDocTemplate.id);
+      setPdfEmailOpen(false);
+      setPdfPreview({
+        url: blobUrl, filename, title: 'Sales Agreement Preview',
+        ...(inQa ? { templateId: agreementDocTemplate.id } : { templateUrl: agreementDocTemplate.googleSheetUrl, templateName: agreementDocTemplate.name }),
+        email: {
+          blob,
+          customerIds: customer ? [customer.id] : [],
+          title: 'Email Sales Agreement',
+          subject: `Sales Agreement${a.agreementNumber ? ` ${a.agreementNumber}` : ''} — ${greetName}`,
+          intro: [
+            `Dear ${greetName},`,
+            '',
+            `Please find attached sales agreement${a.agreementNumber ? ` ${a.agreementNumber}` : ''}${a.startDate && a.endDate ? ` for the shipment period ${longDate(a.startDate)} to ${longDate(a.endDate)}` : ''}.`,
+            '',
+            'Please let us know if you have any questions.',
+          ],
+        },
+      });
+    } catch (e: any) {
+      console.error('Generate sales agreement failed:', e);
+      setErrorBox('Failed to generate the sales agreement: ' + (e.message || 'Unknown error'));
     }
   };
 
@@ -8327,6 +8442,7 @@ export default function App() {
           ...a,
           marginCadMt: num(a.marginCadMt),
           oceanFreightUsdMt: num(a.oceanFreightUsdMt),
+          ...(num(a.yieldLoss) > 0 ? { yieldLoss: num(a.yieldLoss) } : {}),
           originalVolume: num(a.originalVolume),
           active: a.active !== false,
         }));
@@ -12814,6 +12930,7 @@ export default function App() {
       ...prev,
       ...(a.marginCadMt > 0 ? { refiningMarginCadMt: a.marginCadMt } : {}),
       ...(a.oceanFreightUsdMt > 0 ? { oceanFreightUsdMt: a.oceanFreightUsdMt } : {}),
+      yieldLossMultiplier: agreementYieldLoss(a),
       ...(lines.length ? { isAddProduct: true } : {}),
     }));
     if (lines.length) {
@@ -13788,6 +13905,7 @@ export default function App() {
     endDate: '',
     marginCadMt: 0,
     oceanFreightUsdMt: 0,
+    yieldLoss: DEFAULT_AGREEMENT_YIELD_LOSS,
     originalVolume: 0,
     products: [],
     active: true,
@@ -13828,6 +13946,7 @@ export default function App() {
       ...draft,
       agreementNumber: num,
       customerName: cust?.name || draft.customerName,
+      yieldLoss: agreementYieldLoss(draft),
       minVolume: Number(draft.minVolume) > 0 ? Number(draft.minVolume) : undefined,
       maxVolume: Number(draft.maxVolume) > 0 ? Number(draft.maxVolume) : undefined,
       products: (draft.products || []).filter(p => p.productKey),
@@ -19886,6 +20005,7 @@ export default function App() {
           { header: 'Margin (CAD/MT)', key: 'marginCadMt', format: 'number' },
           { header: 'Ocean Freight (USD/MT)', key: 'oceanFreightUsdMt', format: 'number' },
           { header: 'Original Volume (MT)', key: 'originalVolume', format: 'number' },
+          { header: 'Yield / Loss', key: 'yieldLossX', format: 'number' },
           { header: 'Minimum Volume (MT)', key: 'minVolumeX', format: 'number' },
           { header: 'Maximum Volume (MT)', key: 'maxVolumeX', format: 'number' },
           { header: 'Volume Contracted (MT)', key: 'volumeContracted', format: 'number' },
@@ -19895,7 +20015,7 @@ export default function App() {
         ],
         rows: filteredAgreements.map(a => {
           const st = agrStats.get(a.id);
-          return { ...a, minVolumeX: a.minVolume ?? '', maxVolumeX: a.maxVolume ?? '', volumeContracted: st?.contracted ?? 0, volumeRemaining: st?.remaining ?? 0, productsX: productsText(a), statusX: a.active === false ? 'Inactive' : 'Active' };
+          return { ...a, yieldLossX: agreementYieldLoss(a), minVolumeX: a.minVolume ?? '', maxVolumeX: a.maxVolume ?? '', volumeContracted: st?.contracted ?? 0, volumeRemaining: st?.remaining ?? 0, productsX: productsText(a), statusX: a.active === false ? 'Inactive' : 'Active' };
         }) as any[],
       }];
       return (
@@ -20023,6 +20143,9 @@ export default function App() {
                         </button>
                         <button onClick={(e) => { e.stopPropagation(); setEditingAgreement(a); }} className="p-1 hover:bg-[#141414] hover:text-[#E4E3E0] transition-colors" title="Edit Agreement">
                           <Edit2 size={14} />
+                        </button>
+                        <button onClick={(e) => { e.stopPropagation(); handleGenerateAgreementDoc(a); }} className="p-1 hover:bg-[#141414] hover:text-[#E4E3E0] transition-colors" title="View Sales Agreement">
+                          <ScrollText size={14} />
                         </button>
                         <button onClick={(e) => { e.stopPropagation(); toggleAgreementActive(a); }} className={`p-1 transition-colors ${a.active !== false ? 'hover:bg-amber-500 hover:text-white' : 'hover:bg-green-500 hover:text-white'}`} title={a.active !== false ? 'Inactivate Agreement' : 'Reactivate Agreement'}>
                           <Power size={14} />
@@ -20887,7 +21010,8 @@ export default function App() {
               const sel = agreements.find(a => a.id === quoteAgreementId);
               const selLeft = sel ? left(sel) : null;
               const differs = sel && ((sel.marginCadMt > 0 && Math.abs((config.refiningMarginCadMt || 0) - sel.marginCadMt) > 0.005)
-                || (sel.oceanFreightUsdMt > 0 && Math.abs((config.oceanFreightUsdMt || 0) - sel.oceanFreightUsdMt) > 0.005));
+                || (sel.oceanFreightUsdMt > 0 && Math.abs((config.oceanFreightUsdMt || 0) - sel.oceanFreightUsdMt) > 0.005)
+                || Math.abs((config.yieldLossMultiplier || 0) - agreementYieldLoss(sel)) > 0.00005);
               return (
                 <div className="mt-4 space-y-1">
                   <label className="text-[10px] uppercase font-bold opacity-60">Agreement Number</label>
@@ -20910,7 +21034,7 @@ export default function App() {
                   </select>
                   {sel && (
                     <div className="text-[10px] opacity-70 leading-relaxed">
-                      Margin <b>{sel.marginCadMt ? `CAD $${fmtN(sel.marginCadMt, 2)}/MT` : '—'}</b> · Ocean Freight <b>{sel.oceanFreightUsdMt ? `USD $${fmtN(sel.oceanFreightUsdMt, 2)}/MT` : '—'}</b> · {(sel.products || []).length} product{(sel.products || []).length === 1 ? '' : 's'}
+                      Margin <b>{sel.marginCadMt ? `CAD $${fmtN(sel.marginCadMt, 2)}/MT` : '—'}</b> · Ocean Freight <b>{sel.oceanFreightUsdMt ? `USD $${fmtN(sel.oceanFreightUsdMt, 2)}/MT` : '—'}</b> · Yield / Loss <b>{agreementYieldLoss(sel)}</b> · {(sel.products || []).length} product{(sel.products || []).length === 1 ? '' : 's'}
                       {selLeft !== null && <> · <b className={selLeft < (config.volumeMt || 0) ? 'text-red-700' : ''}>{fmtN(selLeft, 2)} MT</b> left to book</>}
                     </div>
                   )}
@@ -20921,7 +21045,7 @@ export default function App() {
                   )}
                   {differs && (
                     <div className="text-[10px] text-amber-700">
-                      The margin or ocean freight has been changed from the agreement's. <button type="button" onClick={() => applyQuoteAgreement(sel!.id)} className="underline decoration-dotted font-bold">Use the agreement's</button>
+                      The margin, ocean freight or yield / loss has been changed from the agreement's. <button type="button" onClick={() => applyQuoteAgreement(sel!.id)} className="underline decoration-dotted font-bold">Use the agreement's</button>
                     </div>
                   )}
                 </div>
@@ -22898,9 +23022,10 @@ export default function App() {
               onClick={(e) => e.stopPropagation()}
             >
               {(() => {
-                const linkedTemplate = pdfPreview.templateId
+                const linkedTemplate = (pdfPreview.templateId
                   ? qaTemplates.find(t => t.id === pdfPreview.templateId)
-                  : (pdfPreview.templateType ? qaTemplates.find(t => t.type === pdfPreview.templateType) : null);
+                  : (pdfPreview.templateType ? qaTemplates.find(t => t.type === pdfPreview.templateType) : null))
+                  || (pdfPreview.templateUrl ? { googleSheetUrl: pdfPreview.templateUrl, name: pdfPreview.templateName || 'Template' } : null);
                 const previewTitle = pdfPreview.title || (pdfPreview.templateType === 'Bill of Lading' ? 'Bill of Lading Preview' : pdfPreview.templateType === 'Certificate of Analysis' ? 'Certificate of Analysis Preview' : pdfPreview.templateType === 'Order Confirmation' ? 'Order Confirmation Preview' : 'Document Preview');
                 return (
                   <div className="bg-[#141414] text-[#E4E3E0] p-4 flex justify-between items-center shrink-0">
@@ -28132,6 +28257,8 @@ export default function App() {
                     <label className="text-[10px] uppercase font-bold opacity-50">End Date</label>
                     <input type="date" value={ea.endDate || ''} onChange={(e) => set({ endDate: e.target.value })} className={field} />
                   </div>
+                </div>
+                <div className="grid grid-cols-3 gap-6">
                   <div className="space-y-1">
                     <label className="text-[10px] uppercase font-bold opacity-50">Margin (CAD/MT)</label>
                     <DecimalInput value={ea.marginCadMt || undefined} onValue={(v) => set({ marginCadMt: v ?? 0 })} className={field} />
@@ -28139,6 +28266,10 @@ export default function App() {
                   <div className="space-y-1">
                     <label className="text-[10px] uppercase font-bold opacity-50">Ocean Freight (USD/MT)</label>
                     <DecimalInput value={ea.oceanFreightUsdMt || undefined} onValue={(v) => set({ oceanFreightUsdMt: v === undefined || v < 0 ? 0 : v })} className={field} />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] uppercase font-bold opacity-50">Yield / Loss</label>
+                    <DecimalInput value={ea.yieldLoss ?? DEFAULT_AGREEMENT_YIELD_LOSS} onValue={(v) => set({ yieldLoss: v && v > 0 ? v : undefined })} placeholder={String(DEFAULT_AGREEMENT_YIELD_LOSS)} className={`${field} placeholder:text-gray-400 placeholder:italic`} />
                   </div>
                 </div>
                 <div className="grid grid-cols-3 gap-6">
@@ -29525,6 +29656,7 @@ export default function App() {
                 startDate: '', endDate: '',
                 marginCadMt: c?.defaultMargin || 0,
                 oceanFreightUsdMt: 0,
+                yieldLoss: DEFAULT_AGREEMENT_YIELD_LOSS,
                 originalVolume: 0,
                 products: [],
                 active: true,
