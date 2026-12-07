@@ -124,7 +124,7 @@ import PageBanner from './components/PageBanner';
 import PageShell, { BannerButton, ToolbarSelect, ToolbarToggle, PageToolbar } from './components/PageShell';
 import LocationCard from './components/LocationCard';
 import { withChangeNote, noteStamp, prependNote } from './utils/contractNotes';
-import { agreementCap, agreementCapViolations, agreementContractedVolume, agreementCreatedDate, agreementIsForCustomer, agreementYieldLoss, contractsUnderAgreement, DEFAULT_AGREEMENT_YIELD_LOSS, mergedAwayContractNumbers, nextAgreementNumber, normalizePaymentTerms, PAYMENT_TERMS_OPTIONS, periodInsideAgreement } from './utils/agreements';
+import { agreementCap, agreementCapViolations, agreementContractedVolume, agreementCreatedDate, agreementIsForCustomer, agreementMergeCarrier, agreementYieldLoss, contractsUnderAgreement, DEFAULT_AGREEMENT_YIELD_LOSS, mergedAwayContractNumbers, nextAgreementNumber, normalizePaymentTerms, PAYMENT_TERMS_OPTIONS, periodInsideAgreement } from './utils/agreements';
 import SavedQuoteBreakdown from './components/SavedQuoteBreakdown';
 import ContractToolsModal, { type ContractToolMode } from './components/ContractToolsModal';
 import { ColumnsMenu, makeColumnLayout } from './components/ColumnsMenu';
@@ -28552,7 +28552,10 @@ export default function App() {
           const list = contractsUnderAgreement(a.id, contracts)
             .slice()
             .sort((x, y) => (y.contractDate || y.startDate || '').localeCompare(x.contractDate || x.startDate || ''));
-          const isMergedAway = (c: Contract) => mergedAway.has((c.contractNumber || '').trim());
+          // Merged into a contract on THIS agreement: that one carries the volume.
+          // Merged into one elsewhere: still counted here (it's booked here).
+          const carrierOf = (c: Contract) => agreementMergeCarrier(c, mergedAway);
+          const mergedElsewhere = (c: Contract) => !carrierOf(c) && (mergedAway.get((c.contractNumber || '').trim()) || [])[0];
           const total = agreementContractedVolume(a.id, contracts, mergedAway);
           const cap = agreementCap(a);
           return (
@@ -28594,7 +28597,9 @@ export default function App() {
                   <tbody className="divide-y divide-[#141414]/10">
                     {list.map(c => {
                       const st = contractVolumeStats.get(c.id) || { taken: 0, onOrder: 0, outstanding: c.contractVolume || 0 };
-                      const merged = isMergedAway(c);
+                      const carrier = carrierOf(c);
+                      const merged = !!carrier;
+                      const elsewhere = mergedElsewhere(c);
                       return (
                         <tr key={c.id} className={`hover:bg-blue-50 cursor-pointer transition-colors ${c.active === false ? 'opacity-60' : ''}`} onClick={() => { setSelectedContractDetail(c); setAgreementContractsPopup(null); }}>
                           <td className="px-3 py-2 font-mono font-bold">{c.contractNumber || '—'}</td>
@@ -28603,10 +28608,10 @@ export default function App() {
                           <td className="px-3 py-2">{c.endDate || '—'}</td>
                           <td className="px-3 py-2">{c.skuName || '—'}</td>
                           <td className="px-3 py-2 text-right font-mono">{c.finalPrice ? `${c.currency ? c.currency + ' ' : ''}$${fmtN(c.finalPrice, 2)}` : '—'}</td>
-                          <td className={`px-3 py-2 text-right font-mono ${merged ? 'line-through opacity-50' : ''}`} title={merged ? 'Merged into another contract — its volume is counted there.' : undefined}>{fmtN(c.contractVolume, 2)}</td>
+                          <td className={`px-3 py-2 text-right font-mono ${merged ? 'line-through opacity-50' : ''}`} title={merged ? `Merged into ${carrier!.contractNumber} — its volume is counted there.` : elsewhere ? `Merged into ${elsewhere.contractNumber}, which isn't on this agreement — so its volume counts here.` : undefined}>{fmtN(c.contractVolume, 2)}</td>
                           <td className="px-3 py-2 text-right font-mono">{fmtN(st.taken, 2)}</td>
                           <td className={`px-3 py-2 text-right font-mono ${st.outstanding < 0 ? 'text-red-700' : ''}`}>{fmtN(st.outstanding, 2)}</td>
-                          <td className="px-3 py-2">{merged ? 'Merged' : c.active !== false ? 'Active' : 'Inactive'}</td>
+                          <td className="px-3 py-2">{merged ? `Merged into ${carrier!.contractNumber}` : elsewhere ? `Merged into ${elsewhere.contractNumber} · counted here` : c.active !== false ? 'Active' : 'Inactive'}</td>
                         </tr>
                       );
                     })}

@@ -14,24 +14,48 @@ export function contractsUnderAgreement(agreementId: string, contracts: Contract
   return contracts.filter(c => c.agreementId === agreementId);
 }
 
-/** Numbers of contracts merged into another (the Merge tool keeps them,
- *  inactive, with their volume — the merged contract carries the total). */
-export function mergedAwayContractNumbers(contracts: Contract[]): Set<string> {
-  const out = new Set<string>();
+/** Contracts merged into another, by contract number → the contract(s) now
+ *  carrying their volume (whose mergedFrom names them; a chain of merges lists
+ *  every step). The Merge tool keeps the originals, inactive, with their
+ *  volume — the merged contract carries the total. */
+export type MergeCarriers = Map<string, Contract[]>;
+export function mergedAwayContractNumbers(contracts: Contract[]): MergeCarriers {
+  const out: MergeCarriers = new Map();
   for (const c of contracts) {
     const own = (c.contractNumber || '').trim();
-    for (const n of c.mergedFrom || []) { const t = (n || '').trim(); if (t && t !== own) out.add(t); }
+    for (const n of c.mergedFrom || []) {
+      const t = (n || '').trim();
+      if (!t || t === own) continue;
+      const by = out.get(t);
+      if (by) by.push(c); else out.set(t, [c]);
+    }
   }
   return out;
 }
 
+/** The contract carrying this one's volume on the SAME agreement (it was
+ *  merged into a contract booked under that agreement), if any. */
+export function agreementMergeCarrier(c: Contract, carriers: MergeCarriers): Contract | undefined {
+  if (!c.agreementId) return undefined;
+  return (carriers.get((c.contractNumber || '').trim()) || []).find(m => m.agreementId === c.agreementId);
+}
+
+/** Does the contract's volume count toward the agreement it's booked under?
+ *  Always — its agreement number books it there — unless it was merged into a
+ *  contract under the same agreement, which already carries its volume. (A
+ *  contract merged into one OUTSIDE the agreement still counts: otherwise its
+ *  volume would belong to no agreement at all.) */
+export function contractCountsTowardAgreement(c: Contract, carriers: MergeCarriers): boolean {
+  return !!c.agreementId && !agreementMergeCarrier(c, carriers);
+}
+
 /** Volume Contracted (MT): the volumes of the contracts booked under the
  *  agreement, active or inactive (an inactive contract still used the volume
- *  when it was booked) — except a contract merged into another, whose volume
- *  the merged contract already carries. */
-export function agreementContractedVolume(agreementId: string, contracts: Contract[], mergedAway: Set<string> = mergedAwayContractNumbers(contracts)): number {
+ *  when it was booked) — except one merged into another contract under the
+ *  same agreement, whose volume that contract already carries. */
+export function agreementContractedVolume(agreementId: string, contracts: Contract[], carriers: MergeCarriers = mergedAwayContractNumbers(contracts)): number {
   if (!agreementId) return 0;
-  return contracts.reduce((s, c) => s + (c.agreementId === agreementId && !mergedAway.has((c.contractNumber || '').trim()) ? (Number(c.contractVolume) || 0) : 0), 0);
+  return contracts.reduce((s, c) => s + (c.agreementId === agreementId && contractCountsTowardAgreement(c, carriers) ? (Number(c.contractVolume) || 0) : 0), 0);
 }
 
 /** The most MT contracts may book under the agreement: Max Volume, else the
