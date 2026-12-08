@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useCallback, useRef, useEffect } from 'react';
 import { itasNamesOf } from '../utils/customerItas';
+import { isQaProductActive } from '../utils/productActive';
 import {
   X,
   Edit2,
@@ -1472,12 +1473,24 @@ export default function SalesForecastPage({
   const availableProducts = useMemo(() => {
     const prods: { name: string; location: string }[] = [];
     const seen = new Set<string>();
+    const keyOf = (name: string, location: string) => `${name.trim().toLowerCase()}||${locCanon(location)}`;
+    // Products whose Active box is unticked (product card) can't be added —
+    // matched by product + location, unless an active product has the same pair.
+    const activeKeys = new Set<string>();
+    const inactiveKeys = new Set<string>();
+    for (const qp of qaProducts) {
+      const linkedSku = skus.find((s) => s.id === qp.skuId);
+      const n = canonProduct(qp.skuName || linkedSku?.name);
+      if (!n) continue;
+      (isQaProductActive(qp) ? activeKeys : inactiveKeys).add(keyOf(n, resolveLocName(qp.location || linkedSku?.location || '')));
+    }
     const add = (rawName?: string, rawLoc?: string) => {
       const name = canonProduct(rawName);
       if (!name) return;
       const location = resolveLocName(rawLoc);
       if (isInactiveLoc(location)) return; // can't add a forecast at a closed plant
-      const key = `${name.trim().toLowerCase()}||${locCanon(location)}`;
+      const key = keyOf(name, location);
+      if (inactiveKeys.has(key) && !activeKeys.has(key)) return; // inactive product
       if (seen.has(key)) return;
       seen.add(key);
       prods.push({ name, location });

@@ -1235,6 +1235,11 @@ export interface BOMItem {
 
 export interface QAProduct {
   id: string;
+  /** Active box on the product card (Product Details). false = retired: hidden
+   *  from the Products table and every product dropdown, and can't be added to
+   *  an order or invoice. Blank (saved before the box existed) = active. Read
+   *  through utils/productActive isQaProductActive. */
+  active?: boolean;
   productCode?: string; // Uniform 6-digit catalog code; mirrors the matching SKU.productCode
   skuId: string;
   skuName: string;

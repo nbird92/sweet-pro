@@ -135,6 +135,7 @@ import { syncShipmentScheduleSheet, parseCSV, type SyncResult as SheetSyncResult
 import SalesForecastSummary, { computeSalesForecastSummary, salesForecastExportRows } from './components/SalesForecastSummary';
 import { itasNamesOf, itasNamesLabel, splitItasNames, withItasNames } from './utils/customerItas';
 import { calcContractPrice, contractCustomCharges, DEFAULT_YIELD_LOSS, storedPriceWithCharge } from './utils/contractPriceCalc';
+import { inactiveSkuIds, isQaProductActive } from './utils/productActive';
 import { lineDifferentials, contractLinePrice, isUsdContract } from './utils/contractLines';
 import { fixPastYear } from './utils/pastYear';
 import { EASTERN_TZ, TIME_ZONE_OPTIONS, browserTimeZone, isValidTimeZone, convertWallTime, tzShort, guessLocationTimeZone, normalizeTimeZone } from './utils/timeZones';
@@ -2317,8 +2318,34 @@ export default function App() {
     };
   };
 
+  /** Why a line's product can't be added: its Active box is unticked on the
+   *  product card. null when it's active — or when the line being edited already
+   *  had this product (changing the QTY on an older record stays allowed). */
+  const inactiveLineProductError = (
+    line: { productKey?: string; productName?: string; productDisplayName?: string },
+    existing: { productKey?: string; productName?: string } | undefined,
+    recordKind: 'order' | 'invoice',
+  ): string | null => {
+    const key = (line.productKey || '').trim();
+    const name = (line.productName || '').trim();
+    let inactive = false;
+    if (key && (qaProducts.some(q => q.id === key) || skus.some(sk => sk.id === key))) {
+      inactive = inactiveProductKeys.has(key);
+    } else if (name) {
+      // No catalog key: inactive only when every product of that name is.
+      const named = qaProducts.filter(q => (q.skuName || '').trim() === name);
+      inactive = named.length > 0 && !named.some(isQaProductActive);
+    }
+    if (!inactive) return null;
+    if (existing && ((key && existing.productKey === key) || (!!name && existing.productName === name))) return null;
+    const shown = line.productDisplayName || name || key;
+    return `"${shown}" is inactive (its Active box is unticked on the product card), so it can't be added to an ${recordKind}. Tick Active on the product card to use it again.`;
+  };
+
   const submitInvoiceLineItem = () => {
     if (!editingInvoiceCard) return;
+    const inactiveErr = inactiveLineProductError(invLineItem, editingInvLineIdx !== null ? (editingInvoiceCard.lineItems || [])[editingInvLineIdx] : undefined, 'invoice');
+    if (inactiveErr) { setErrorBox(inactiveErr); return; }
     const built = buildInvoiceLineItem(invLineItem, editingInvoiceCard);
     if (!built) {
       setErrorBox('Select a product and enter a quantity for the invoice line item.');
@@ -13059,15 +13086,25 @@ export default function App() {
    *  sited at an inactive location. Never use this to render a stored value on an
    *  existing record: historical rows must keep showing their product even after
    *  its site is retired. */
+  /** Catalog keys (QA ids, and SKU ids whose every QA product is inactive) of
+   *  products whose Active box is unticked on the product card. They're left
+   *  out of every product picker and can't be added to an order or invoice. */
+  const inactiveProductKeys = React.useMemo(() => {
+    const out = inactiveSkuIds(qaProducts);
+    for (const q of qaProducts) if (!isQaProductActive(q)) out.add(q.id);
+    return out;
+  }, [qaProducts]);
+
   const selectableSkus = React.useMemo(
-    () => skus.filter(s => !isInactiveLocation(s.location)),
-    [skus, isInactiveLocation]
+    () => skus.filter(s => !isInactiveLocation(s.location) && !inactiveProductKeys.has(s.id)),
+    [skus, isInactiveLocation, inactiveProductKeys]
   );
 
   /** Same rule for QA products. A QA product inherits its SKU's location when it
    *  carries none of its own, so a Ferguson SKU hides its QA children too. */
   const selectableQaProducts = React.useMemo(
     () => qaProducts.filter(q => {
+      if (!isQaProductActive(q)) return false;
       const loc = q.location || skus.find(s => s.id === q.skuId)?.location;
       return !isInactiveLocation(loc);
     }),
@@ -13302,8 +13339,10 @@ export default function App() {
   // stored name, then productFormat, then id so an option is always selectable.
   /** Product options for a <select>.
    *
-   *  `selectableOnly` hides products sited at an INACTIVE location — pass it for
-   *  any picker that CREATES or EDITS a record. Omit it for display/resolution
+   *  `selectableOnly` hides products sited at an INACTIVE location, and products
+   *  whose Active box is unticked — pass it for any picker that CREATES or EDITS
+   *  a record. `activeOnly` hides just the inactive products (the invoice picker:
+   *  invoices keep retired-site products, but not retired products). Omit it for display/resolution
    *  paths (lineItemToShortform, the "edit line item" prefills, ghost guards):
    *  those must keep seeing the whole catalog or a stored product at a retired
    *  site would vanish from an existing record.
@@ -13311,16 +13350,21 @@ export default function App() {
    *  The product currently selected (`currentValue`) is ALWAYS kept, inactive or
    *  not, so editing an old order still shows its real product — with its real
    *  key, which also avoids the `_ghost-` key never matching a select bound to
-   *  `opt.key`. */
+   *  `opt.key`. Pass `currentKey` (the record's catalog key) where there is one:
+   *  then only that exact product is kept, not every product sharing its name. */
   const buildOrderProductOptions = (
     currentValue?: string,
-    opts?: { selectableOnly?: boolean },
+    opts?: { selectableOnly?: boolean; activeOnly?: boolean; currentKey?: string },
   ): Array<{ value: string; label: string; key: string; location: string }> => {
     const selectableOnly = opts?.selectableOnly === true;
-    // Keep an entry when we aren't filtering, when its site is active, or when it
-    // is the value already stored on the record being edited.
-    const keepEntry = (value: string, location: string) =>
-      !selectableOnly || !isInactiveLocation(location) || (!!currentValue && value === currentValue);
+    const activeOnly = selectableOnly || opts?.activeOnly === true;
+    const isCurrent = (value: string, key: string) =>
+      opts?.currentKey ? key === opts.currentKey : (!!currentValue && value === currentValue);
+    // Keep an entry when it is the one already stored on the record being edited,
+    // or when it passes the filters asked for: an active site, an active product.
+    const keepEntry = (value: string, location: string, key: string, productActive: boolean) =>
+      isCurrent(value, key)
+      || ((!selectableOnly || !isInactiveLocation(location)) && (!activeOnly || productActive));
     const entries: Array<{ value: string; label: string; key: string; location: string }> = [];
     const seenValues = new Set<string>();
 
@@ -13362,7 +13406,7 @@ export default function App() {
       const value = synthetic.name;
       const label = renderProductName(synthetic, qa);
       const location = synthetic.location || '';
-      if (!keepEntry(value, location)) continue;
+      if (!keepEntry(value, location, qa.id, isQaProductActive(qa))) continue;
       entries.push({ value, label, key: qa.id, location });
       if (value) seenValues.add(value);
     }
@@ -13376,7 +13420,7 @@ export default function App() {
       // Use the rendered Product Name from the naming formula rules
       const label = renderProductName(s, null);
       const location = s.location || '';
-      if (!keepEntry(value, location)) continue;
+      if (!keepEntry(value, location, s.id, true)) continue;
       entries.push({ value, label, key: s.id, location });
       if (value) seenValues.add(value);
     }
@@ -13427,7 +13471,7 @@ export default function App() {
     };
     const seen = new Set<string>();
     const out: Array<{ value: string; label: string; key: string; location: string; short: string }> = [];
-    for (const o of buildOrderProductOptions(undefined, { selectableOnly: true })) {
+    for (const o of buildOrderProductOptions(undefined, { selectableOnly: true, currentKey })) {
       if (o.key !== currentKey && !isBulkBase(o.key)) continue;
       const short = shortFormForKey(o.key);
       const dedupe = `${short}|${o.label}`;
@@ -13510,6 +13554,8 @@ export default function App() {
     }
     const catalogNetKg = product.netWeightKg || product.netWeight || 0;
     const existingLine = editingLineItemIdx !== null ? orderLineItems[editingLineItemIdx] : undefined;
+    const inactiveErr = inactiveLineProductError(newLineItem, existingLine, 'order');
+    if (inactiveErr) { setErrorBox(inactiveErr); return; }
     // Resolve the effective per-unit weight (kg). Prefer the catalog; when it has
     // none (bulk/liquid, or a product whose catalog entry moved/renamed) reuse the
     // line's OWN stored per-unit weight (netWeightPerUnit, MT/unit) — the
@@ -17845,7 +17891,7 @@ export default function App() {
         const ordered = [...leadProductOpts].sort((a, b) => (a.key === curKey ? -1 : b.key === curKey ? 1 : 0));
         for (const o of ordered) {
           const isCur = !!curKey && o.key === curKey;
-          if (!isCur && isInactiveLocation(o.location)) continue;
+          if (!isCur && (isInactiveLocation(o.location) || inactiveProductKeys.has(o.key))) continue;
           const short = shortFormForKey(o.key) || o.label;
           const id = `${short}|${o.label}|${(o.location || '').trim().toLowerCase()}`;
           if (!isCur && seen.has(id)) continue;
@@ -22432,18 +22478,19 @@ export default function App() {
                             selectableOnly emptied the dropdown for catalogs whose
                             products sit at a now-inactive site (e.g. Hamilton
                             (Ferguson)), which left the Add button permanently
-                            disabled ("nothing happens"). Show the full catalog. */}
+                            disabled ("nothing happens"). Show the full catalog —
+                            except products whose Active box is unticked. */}
                         <select
                           value={invLineItem.productKey}
                           onChange={(e) => {
-                            const opts = buildOrderProductOptions(invLineItem.productName);
+                            const opts = buildOrderProductOptions(invLineItem.productName, { activeOnly: true, currentKey: invLineItem.productKey });
                             const picked = opts.find(o => o.key === e.target.value);
                             setInvLineItem({ ...invLineItem, productKey: e.target.value, productName: picked?.value || '', productDisplayName: picked?.label || '' });
                           }}
                           className="w-full bg-white border border-[#141414]/30 px-2 py-1.5 text-xs outline-none focus:border-[#141414]"
                         >
                           <option value="">Select product…</option>
-                          {buildOrderProductOptions(invLineItem.productName).map(opt => (
+                          {buildOrderProductOptions(invLineItem.productName, { activeOnly: true, currentKey: invLineItem.productKey }).map(opt => (
                             <option key={opt.key} value={opt.key}>{opt.location ? `${opt.label} — ${opt.location}` : opt.label}</option>
                           ))}
                         </select>
@@ -27711,7 +27758,7 @@ export default function App() {
                         className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
                       >
                         <option value="">Select Customer</option>
-                        {customers.map(c => <option key={c.id} value={c.name}>{c.name}</option>)}
+                        {customersSorted.map(c => <option key={c.id} value={c.name}>{c.name}</option>)}
                       </select>
                     </div>
                     <div className="space-y-1">
@@ -31983,7 +32030,7 @@ export default function App() {
                               value={newLineItem.productKey}
                               onChange={(e) => {
                                 const pickedKey = e.target.value;
-                                const opts = buildOrderProductOptions(newLineItem.productName, { selectableOnly: true });
+                                const opts = buildOrderProductOptions(newLineItem.productName, { selectableOnly: true, currentKey: newLineItem.productKey });
                                 const picked = opts.find(o => o.key === pickedKey);
                                 setNewLineItem({
                                   ...newLineItem,
@@ -31995,7 +32042,7 @@ export default function App() {
                               className="w-full bg-white border border-[#141414]/20 p-1.5 text-xs focus:border-[#141414] outline-none"
                             >
                               <option value="">Select</option>
-                              {buildOrderProductOptions(newLineItem.productName, { selectableOnly: true }).map(opt => (
+                              {buildOrderProductOptions(newLineItem.productName, { selectableOnly: true, currentKey: newLineItem.productKey }).map(opt => (
                                 <option key={opt.key} value={opt.key}>{opt.location ? `${opt.label} — ${opt.location}` : opt.label}</option>
                               ))}
                             </select>

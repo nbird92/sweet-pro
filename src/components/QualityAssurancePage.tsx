@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo, useContext } from 'react';
+import { isQaProductActive } from '../utils/productActive';
 import { QAProduct, QADocument, QASpecifications, ArtworkApproval, SKU, Person, ProductGroup, Location, Vendor, QATemplate, BOMItem, SugarType, PackagingFormat, NamingFormula, FormulaToken } from '../types';
 import { resolveProductName, resolveShortForm } from '../utils/namingFormulaResolver';
 import { Plus, X, Trash2, Upload, Send, CheckCircle2, AlertCircle, Clock, Image, ChevronDown, ChevronUp, Download, Mail, FileText, ExternalLink, Pencil, Minimize2, Maximize2, Minus, SlidersHorizontal, RotateCcw, ArrowUp, ArrowDown, Package, Building2, ClipboardList, Boxes, Layers, DollarSign, Pencil as PencilIcon, Truck } from 'lucide-react';
@@ -180,6 +181,8 @@ export default function QualityAssurancePage({
   }, [qaProducts.length]); // Only run when product count changes (initial load)
 
   const [searchTerm, setSearchTerm] = useState('');
+  // Inactive products (Active box unticked) are hidden from the table unless this is on.
+  const [showInactive, setShowInactive] = useState(false);
   const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' } | null>(null);
   const [qaVisibleCount, setQaVisibleCount] = useState(200); // progressive rendering
 
@@ -377,7 +380,9 @@ export default function QualityAssurancePage({
   };
 
   // Filter and sort
+  const inactiveCount = qaProducts.reduce((n, p) => n + (isQaProductActive(p) ? 0 : 1), 0);
   const filtered = qaProducts.filter(p => {
+    if (!showInactive && !isQaProductActive(p)) return false;
     const term = searchTerm.toLowerCase();
     return !term ||
       p.skuName.toLowerCase().includes(term) ||
@@ -686,7 +691,7 @@ export default function QualityAssurancePage({
     { key: 'sucrose', label: 'Sucrose', csv: 'specSucrose' },
     { key: 'sensorial', label: 'Sensorial', csv: 'specSensorial' },
   ];
-  const QA_CSV_FIELDS = ['skuName', 'productCode', 'productGroup', 'category', 'location', 'sugarType', 'productFormat', 'netWeightKg', 'grossWeightKg', 'maxColor', 'packagingSupplier', 'upcCode', 'pol', 'ti', 'hi', 'unitsPerPallet'] as const;
+  const QA_CSV_FIELDS = ['skuName', 'productCode', 'productGroup', 'category', 'location', 'sugarType', 'productFormat', 'netWeightKg', 'grossWeightKg', 'maxColor', 'packagingSupplier', 'upcCode', 'pol', 'ti', 'hi', 'unitsPerPallet', 'active'] as const;
   const csvImportRef = useRef<HTMLInputElement>(null);
 
   const parseCsvRow = (row: string): string[] => {
@@ -721,7 +726,7 @@ export default function QualityAssurancePage({
   const exportQACsv = () => {
     const lines = [csvHeader];
     qaProducts.forEach(p => lines.push([
-      ...QA_CSV_FIELDS.map(f => csvCell((p as any)[f])),
+      ...QA_CSV_FIELDS.map(f => csvCell(f === 'active' ? (isQaProductActive(p) ? 'Yes' : 'No') : (p as any)[f])),
       ...QA_SPEC_FIELDS.map(f => csvCell(p.specifications?.[f.key])),
     ].join(',')));
     downloadCsv('qa_products_export.csv', lines.join('\n'));
@@ -754,6 +759,7 @@ export default function QualityAssurancePage({
           pol: 'pol', portofloading: 'pol',
           ti: 'ti', hi: 'hi',
           unitsperpallet: 'unitsPerPallet',
+          active: 'active', isactive: 'active', status: 'active',
         };
         // Spec columns: the template's "specBrix"-style names, "spec brix" /
         // "brix spec" variants, and the card's plain labels (Brix, pH, Sensorial…
@@ -814,6 +820,8 @@ export default function QualityAssurancePage({
           if (row.ti) patch.ti = num(row.ti);
           if (row.hi) patch.hi = num(row.hi);
           if (row.unitsPerPallet) patch.unitsPerPallet = num(row.unitsPerPallet);
+          // Active: "No" / "False" / "0" / "Inactive" untick it; any other value ticks it; blank leaves it.
+          if (row.active) patch.active = !/^(no|n|false|f|0|inactive|retired)$/i.test(row.active);
           // Spec columns: only non-blank cells overwrite, so a partial CSV never
           // wipes specs already on the card.
           const specPatch: Partial<QASpecifications> = {};
@@ -1135,6 +1143,7 @@ export default function QualityAssurancePage({
       { header: 'Location', key: 'location' },
       { header: 'Net Weight (KG)', key: 'netWeightKg', format: 'number' },
       { header: 'Gross Weight (KG)', key: 'grossWeightKg', format: 'number' },
+      { header: 'Active', key: 'activeText' },
       ...QA_SPEC_FIELDS.map(f => ({ header: f.label, key: `spec_${f.key}` })),
     ],
     rows: qaProducts.map(p => {
@@ -1166,7 +1175,7 @@ export default function QualityAssurancePage({
       }
       const specCols: Record<string, string> = {};
       for (const f of QA_SPEC_FIELDS) specCols[`spec_${f.key}`] = p.specifications?.[f.key] || '';
-      return { ...p, shortform, productName, ...specCols } as any;
+      return { ...p, shortform, productName, activeText: isQaProductActive(p) ? 'Yes' : 'No', ...specCols } as any;
     }),
   }];
   return (
@@ -1220,6 +1229,12 @@ export default function QualityAssurancePage({
       {/* Search + column controls (standard toolbar row) */}
       <div data-page-toolbar-zone="" className="bg-white border-b border-[#141414] px-6 py-3 flex flex-wrap items-center gap-3">
         <ToolbarSearch value={searchTerm} onChange={setSearchTerm} placeholder="Search products by name, product group, ID or location…" />
+        {inactiveCount > 0 && (
+          <label className="flex items-center gap-2 text-[10px] font-bold uppercase cursor-pointer select-none whitespace-nowrap" title="Inactive products (Active box unticked on the product card) are hidden from this table">
+            <input type="checkbox" checked={showInactive} onChange={(e) => setShowInactive(e.target.checked)} className="accent-[#141414]" />
+            Show inactive ({inactiveCount})
+          </label>
+        )}
         <div className="ml-auto" />
         <div className="relative">
           <button
@@ -1298,10 +1313,12 @@ export default function QualityAssurancePage({
                 const allApproved = hasApprovals && p.artworkApprovals.every(a => a.status === 'approved');
                 const somePending = hasApprovals && p.artworkApprovals.some(a => a.status === 'pending');
                 const rowBg = allApproved ? 'bg-green-50' : somePending ? 'bg-amber-50' : '';
+                const inactive = !isQaProductActive(p);
                 return (
                   <tr
                     key={p.id}
-                    className={`${rowBg} hover:bg-opacity-70 transition-colors cursor-pointer group`}
+                    title={inactive ? 'Inactive — untick "Show inactive" to hide' : undefined}
+                    className={`${rowBg} ${inactive ? 'opacity-50 italic' : ''} hover:bg-opacity-70 transition-colors cursor-pointer group`}
                     style={{ borderLeft: pg ? `4px solid ${pg.color}` : 'none', contentVisibility: 'auto', containIntrinsicSize: '0 52px' } as React.CSSProperties}
                     onClick={() => openDetail(p)}
                   >
@@ -1315,7 +1332,9 @@ export default function QualityAssurancePage({
               }) : (
                 <tr>
                   <td className="p-12 text-center text-xs opacity-50 italic" colSpan={visibleQaColumns.length}>
-                    No products added yet. Click "Add Product" to get started.
+                    {qaProducts.length === 0
+                      ? 'No products added yet. Click "Add Product" to get started.'
+                      : (!showInactive && inactiveCount > 0 && !searchTerm ? 'Every product is inactive. Tick "Show inactive" to see them.' : 'No products match the search.')}
                   </td>
                 </tr>
               )}
@@ -2353,6 +2372,8 @@ export default function QualityAssurancePage({
                         location straight onto the new QA product (prefillFromSku),
                         bypassing the already-filtered Location select below. */}
                     {skus.filter(s => {
+                      const pairs = qaProducts.filter(q => q.skuId === s.id);
+                      if (pairs.length && !pairs.some(isQaProductActive)) return false; // inactive product
                       const n = (s.location || '').trim().toLowerCase();
                       if (!n) return true; // fail open on a blank location
                       return !locations.some(l => l.active === false
@@ -2638,7 +2659,25 @@ export default function QualityAssurancePage({
                 {productCardTab === 'details' && (<>
                 {/* Section 0: Product Details (editable - syncs back to Products table) */}
                 <div className="bg-white border border-[#141414] p-4 space-y-3">
-                  <div className="text-[11px] uppercase font-bold tracking-widest border-b border-[#141414]/10 pb-2">Product Details</div>
+                  <div className="flex items-center justify-between gap-3 border-b border-[#141414]/10 pb-2">
+                    <div className="text-[11px] uppercase font-bold tracking-widest">Product Details</div>
+                    {isEditing ? (
+                      <label className="flex items-center gap-2 text-[10px] uppercase font-bold tracking-widest cursor-pointer select-none" title="Untick to retire this product: it's hidden from the product table and every product dropdown, and can't be added to an order or invoice">
+                        <input
+                          type="checkbox"
+                          checked={isQaProductActive(editData)}
+                          onChange={(e) => setEditData(prev => prev ? { ...prev, active: e.target.checked } : prev)}
+                          className="w-4 h-4 accent-[#141414]"
+                        />
+                        Active
+                      </label>
+                    ) : (
+                      <label className="flex items-center gap-2 text-[10px] uppercase font-bold tracking-widest opacity-70" title={isQaProductActive(displayData) ? 'Active' : 'Inactive: hidden from the product table and every product dropdown; can\'t be added to an order or invoice'}>
+                        <input type="checkbox" checked={isQaProductActive(displayData)} readOnly disabled className="w-4 h-4 accent-[#141414]" />
+                        <span className={isQaProductActive(displayData) ? '' : 'text-red-700'}>{isQaProductActive(displayData) ? 'Active' : 'Inactive'}</span>
+                      </label>
+                    )}
+                  </div>
                   {isEditing ? (
                     <>
                     <div className="grid grid-cols-3 gap-4">
@@ -3396,6 +3435,7 @@ export default function QualityAssurancePage({
                         <option value="">— Select bulk sugar —</option>
                         {qaProducts
                           .filter(q => /bulk/i.test(q.productGroup || '') || /bulk/i.test(q.productFormat || ''))
+                          .filter(q => isQaProductActive(q) || q.id === editData?.bulkSugarQaId)
                           .sort((a, b) => shortformFor(a).localeCompare(shortformFor(b)))
                           .map(q => <option key={q.id} value={q.id}>{shortformFor(q) || q.skuName}{q.sugarType ? ` — ${q.sugarType}` : ''}{q.location ? ` (${q.location})` : ''}</option>)}
                       </select>
