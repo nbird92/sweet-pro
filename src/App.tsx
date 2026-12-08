@@ -27789,10 +27789,19 @@ export default function App() {
                       </div>
                     </div>
                     {/* Summary info */}
-                    <div className="bg-[#F5F5F5] p-3 border border-[#141414]/10 grid grid-cols-4 gap-3 text-xs">
+                    <div className="bg-[#F5F5F5] p-3 border border-[#141414]/10 grid grid-cols-5 gap-3 text-xs">
                       <div><span className="text-[10px] uppercase font-bold opacity-50 block mb-0.5">Customer</span><span className="font-bold">{editingShipment.customer}</span></div>
                       <div><span className="text-[10px] uppercase font-bold opacity-50 block mb-0.5">Product</span><span className={`font-bold ${!productMatchesCurrentSku(editingShipment.product) ? 'text-red-700' : ''}`}>{productToShortform(editingShipment.product)}{!productMatchesCurrentSku(editingShipment.product) && <span className="ml-1" title="No matching SKU">⚠️</span>}</span></div>
                       <div><span className="text-[10px] uppercase font-bold opacity-50 block mb-0.5">BOL #</span><span className="font-bold font-mono">{editingShipment.bol}</span></div>
+                      {(() => {
+                        // The shipment's own PO, else the PO of the order / invoice
+                        // for its BOL (the same value the schedule's PO column shows).
+                        const ownPo = (editingShipment.po || '').trim();
+                        const po = ownPo || resolveRecord({ bol: editingShipment.bol }).po;
+                        return (
+                          <div><span className="text-[10px] uppercase font-bold opacity-50 block mb-0.5">PO #</span><span className={`font-bold font-mono ${!ownPo && po ? 'opacity-60' : ''}`} title={!ownPo && po ? "From the order / invoice for this BOL (not saved on the shipment)" : undefined}>{po || '—'}</span></div>
+                        );
+                      })()}
                       <div><span className="text-[10px] uppercase font-bold opacity-50 block mb-0.5">Order QTY</span><span className="font-bold">{editingShipment.qty}</span></div>
                     </div>
                     <div className="flex gap-4">
