@@ -12,6 +12,8 @@ export interface GenerateScaleTicketParams {
   shipFromLocation?: Location;
   /** Which template checkbox to mark with an "X" — outbound loads are 'shipping'. */
   direction?: 'shipping' | 'receiving';
+  /** Item Code: the catalog code(s) of the item(s) shipped, comma-separated. */
+  itemCode?: string;
 }
 
 /** A recorded truck weight in kg for the ticket. Weights are kept as entered;
@@ -44,6 +46,7 @@ export function renderScaleTicketInto(doc: jsPDF, {
   carrier,
   shipFromLocation: _shipFromLocation,
   direction,
+  itemCode = '',
 }: GenerateScaleTicketParams): void {
   const tpl = docTemplate('scaleTicket');
   if (tpl) {
@@ -51,7 +54,7 @@ export function renderScaleTicketInto(doc: jsPDF, {
     // qty (MT, the official on-trailer weight) — all printed in kg when known.
     const w = scaleTicketWeights(shipment);
     renderTemplateGridInto(doc, tpl.grid, {
-      tokens: { ...commonDocTokens({ shipment, order, carrier }), total_gross: w.gross, total_net: w.net, tare_weight: w.tare, item_code: '' },
+      tokens: { ...commonDocTokens({ shipment, order, carrier }), total_gross: w.gross, total_net: w.net, tare_weight: w.tare, item_code: itemCode },
       items: [{ description: order?.product || shipment.product || '' }],
       marks: direction === 'receiving' ? ['Receiving'] : direction === 'shipping' ? ['Shipping'] : [],
       logoDataUrl: tpl.logo,
@@ -117,7 +120,7 @@ export function renderScaleTicketInto(doc: jsPDF, {
   row('Tare Weight (kg):', w.tare);
   row('Net Weight (kg):', w.net);
   row('Goods Ordered:', order?.product || shipment.product || '');
-  row('Item Code:', '');
+  row('Item Code:', itemCode);
   row('Notes:', '');
   y += 24;
 

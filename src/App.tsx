@@ -7523,10 +7523,40 @@ export default function App() {
     return pkgTote(fallbackName);
   };
 
+  /** Scale Ticket Item Code: the catalog code (productCode — the 6-digit Prod
+   *  No.) of every item on the lines, each distinct code once, comma-separated.
+   *  A line resolves by its stored productKey (QA / SKU id), else by its shown
+   *  name; with no lines, the bare product name. A format-only name ("Bulk")
+   *  never resolves (it names several products). */
+  const itemCodesFor = (lines?: OrderLineItem[], product?: string): string => {
+    const codeOfKey = (key?: string): string => {
+      if (!key) return '';
+      const qa = qaProducts.find(q => q.id === key);
+      if (qa) return (qa.productCode || skus.find(sk => sk.id === qa.skuId)?.productCode || '').trim();
+      const sku = skus.find(sk => sk.id === key);
+      return sku ? (sku.productCode || qaProducts.find(q => q.skuId === sku.id)?.productCode || '').trim() : '';
+    };
+    const codeOfName = (...names: Array<string | undefined>): string => {
+      for (const n of names) {
+        const t = (n || '').trim();
+        if (!t || /^(bulk|bag|bags|tote|totes|liquid|granulated)$/i.test(t)) continue;
+        const r = resolveProduct(t);
+        const code = (r.qa?.productCode || r.sku?.productCode || '').trim();
+        if (code) return code;
+      }
+      return '';
+    };
+    const used = (lines || []).filter(li => li.productKey || li.productName || li.productDisplayName);
+    const codes = used.length
+      ? used.map(li => codeOfKey(li.productKey) || codeOfName(li.productDisplayName, li.productName))
+      : [codeOfName(product)];
+    return [...new Set(codes.filter(Boolean))].join(', ');
+  };
+
   /** Build the full shipping document package (BOL + COA + Packing List + [Bag ID
    *  Report] + Scale Ticket) for a shipment and open it in the PDF preview. The Bag
    *  ID Report is included only for packaged / tote shipments. */
-  const handleGenerateDocumentPackage = (rawShipment: Shipment, includeBagIdReport?: boolean, orderOverride?: Order, scaleTicketDirection?: 'shipping' | 'receiving', proForma?: ProFormaData, reversal?: ReversalData) => {
+  const handleGenerateDocumentPackage = (rawShipment: Shipment, includeBagIdReport?: boolean, orderOverride?: Order, scaleTicketDirection?: 'shipping' | 'receiving', proForma?: ProFormaData, reversal?: ReversalData, scaleTicketItemCode?: string) => {
     const trf = transferForShipment(rawShipment);
     if (trf) { handleGenerateDocumentPackageForTransfer(trf, rawShipment); return; }
     try {
@@ -7551,6 +7581,8 @@ export default function App() {
         qaProducts,
         includeBagIdReport: includeBag,
         scaleTicketDirection,
+        // The invoice's items when built from an invoice, else the order's.
+        scaleTicketItemCode: scaleTicketItemCode ?? itemCodesFor(linkedOrder?.lineItems, linkedOrder?.product || shipment.product),
         proForma,
         reversal,
       });
@@ -7845,7 +7877,9 @@ export default function App() {
     const reversal: ReversalData | undefined = invoiceIsReversed(inv)
       ? { invoice: proForma, reversalNo: String(inv.reversals ?? '').trim() }
       : undefined;
-    handleGenerateDocumentPackage(scaled.shipment, includeBagIdReport, scaled.order, 'shipping', proForma, reversal);
+    // Scale Ticket Item Code: every item shipped on THIS invoice.
+    const itemCode = itemCodesFor(lineItems, inv.product || shipment.product);
+    handleGenerateDocumentPackage(scaled.shipment, includeBagIdReport, scaled.order, 'shipping', proForma, reversal, itemCode);
   };
 
   /** Contracts-table action: build the Sales Contract for a contract, drawn

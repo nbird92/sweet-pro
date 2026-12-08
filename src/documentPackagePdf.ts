@@ -28,6 +28,8 @@ export interface GenerateDocumentPackageParams {
   coaCarrier?: { name: string; email: string };
   /** Scale Ticket Shipping/Receiving box to mark (invoice-table packages: 'shipping'). */
   scaleTicketDirection?: 'shipping' | 'receiving';
+  /** Scale Ticket Item Code: catalog code(s) of the item(s) shipped, comma-separated. */
+  scaleTicketItemCode?: string;
   /** Invoice packages: a Pro Forma Invoice page, placed first. */
   proForma?: ProFormaData;
   /** A reversed invoice's package: the Reversal Document, placed before everything. */
@@ -42,11 +44,11 @@ export interface GenerateDocumentPackageParams {
  *   2. Certificate of Analysis
  *   3. Packing List
  *   4. Bag ID Report   (only when includeBagIdReport — packaged / tote products)
- *   5. Scale Ticket    (weight values blank — linked later)
+ *   5. Scale Ticket    (gross / tare / net + item code when known)
  * Each document type mirrors a template type in the QA Templates table.
  */
 export function generateDocumentPackagePdf(params: GenerateDocumentPackageParams): { blobUrl: string; filename: string } {
-  const { shipment, order, customer, carrier, shipFromLocation, shipToLocation, lotCodes, qaProducts, includeBagIdReport, scaleTicketDirection, coaProduct, coaLogoDataUrl, coaCarrier, proForma, reversal } = params;
+  const { shipment, order, customer, carrier, shipFromLocation, shipToLocation, lotCodes, qaProducts, includeBagIdReport, scaleTicketDirection, scaleTicketItemCode, coaProduct, coaLogoDataUrl, coaCarrier, proForma, reversal } = params;
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'letter' });
 
   // One render step per document; each draws onto the current page. addPage()
@@ -63,7 +65,7 @@ export function generateDocumentPackagePdf(params: GenerateDocumentPackageParams
   if (includeBagIdReport) {
     steps.push(() => renderBagIdReportInto(doc, { shipment, order, customer, lotCodes, qaProducts }));
   }
-  steps.push(() => renderScaleTicketInto(doc, { shipment, order, customer, carrier, shipFromLocation, direction: scaleTicketDirection }));
+  steps.push(() => renderScaleTicketInto(doc, { shipment, order, customer, carrier, shipFromLocation, direction: scaleTicketDirection, itemCode: scaleTicketItemCode }));
 
   steps.forEach((step, i) => {
     if (i > 0) doc.addPage();
