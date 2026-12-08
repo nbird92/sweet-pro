@@ -93,7 +93,7 @@ const ReturnOrdersPage = lazy(() => import('./components/ReturnOrdersPage'));
 import DataTable, { RowAction, ColumnOrderContext, type ColumnOrderStore, ColumnVisibilityContext, type ColumnVisibilityStore } from './components/DataTable';
 import DetailModal, { DetailRow, DetailField } from './components/DetailModal';
 import CustomerSummaryModal from './components/CustomerSummaryModal';
-import { CommodityConfig, INITIAL_SKUS, INITIAL_EMAIL_SETTINGS, EmailLog, EmailSettings, ReturnOrder, CustomerGroup, SKU, Customer, SupplyChainComponent, FreightRate, Contract, ContractLine, Shipment, Carrier, CarrierCharge, Location, Transfer, TransferLeg, Invoice, DemurrageInvoice, ProductGroup, Order, OrderLineItem, Conference, Person, QAProduct, QADocument, FuelSurcharge, Vendor, ChepPalletMovement, SalesLead, SalesLeadFollowUp, QATemplate, SampleRequest, SampleRequestFollowUp, SugarType, LotCode, FiscalYear, CustomerForecast, SavedQuote, PackagingFormat, NamingFormula, ShipToLocation, ShippingTerm, Department, BUILTIN_DEPARTMENTS, REQUIRED_DEPARTMENTS, PoImportLogEntry, PoAmendment, PoPendingImport, InboxFeedItem, InboxTriage, TollingFee, MONTH_TERMINALS } from './types';
+import { CommodityConfig, INITIAL_SKUS, INITIAL_EMAIL_SETTINGS, EmailLog, EmailSettings, ReturnOrder, CustomerGroup, SKU, Customer, SupplyChainComponent, FreightRate, Contract, ContractLine, CustomCharge, Shipment, Carrier, CarrierCharge, Location, Transfer, TransferLeg, Invoice, DemurrageInvoice, ProductGroup, Order, OrderLineItem, Conference, Person, QAProduct, QADocument, FuelSurcharge, Vendor, ChepPalletMovement, SalesLead, SalesLeadFollowUp, QATemplate, SampleRequest, SampleRequestFollowUp, SugarType, LotCode, FiscalYear, CustomerForecast, SavedQuote, PackagingFormat, NamingFormula, ShipToLocation, ShippingTerm, Department, BUILTIN_DEPARTMENTS, REQUIRED_DEPARTMENTS, PoImportLogEntry, PoAmendment, PoPendingImport, InboxFeedItem, InboxTriage, TollingFee, MONTH_TERMINALS } from './types';
 const ConferencesPage = lazy(() => import('./components/ConferencesPage'));
 const PeoplePage = lazy(() => import('./components/PeoplePage'));
 const QualityAssurancePage = lazy(() => import('./components/QualityAssurancePage'));
@@ -134,7 +134,7 @@ import { normalizeDemurrage, priceDemurrage, indexDemurrageSources, DEMURRAGE_CL
 import { syncShipmentScheduleSheet, parseCSV, type SyncResult as SheetSyncResult } from './utils/googleSheetsSync';
 import SalesForecastSummary, { computeSalesForecastSummary, salesForecastExportRows } from './components/SalesForecastSummary';
 import { itasNamesOf, itasNamesLabel, splitItasNames, withItasNames } from './utils/customerItas';
-import { calcContractPrice, DEFAULT_YIELD_LOSS, storedPriceWithCharge } from './utils/contractPriceCalc';
+import { calcContractPrice, contractCustomCharges, DEFAULT_YIELD_LOSS, storedPriceWithCharge } from './utils/contractPriceCalc';
 import { lineDifferentials, contractLinePrice, isUsdContract } from './utils/contractLines';
 import { fixPastYear } from './utils/pastYear';
 import { EASTERN_TZ, TIME_ZONE_OPTIONS, browserTimeZone, isValidTimeZone, convertWallTime, tzShort, guessLocationTimeZone, normalizeTimeZone } from './utils/timeZones';
@@ -5010,8 +5010,14 @@ export default function App() {
           const deliveredFreight = parseFloat(entry.deliveredfreight || entry.freight || '0') || 0;
           const exportDuty = parseFloat(entry.exportduty || entry.duty || '0') || 0;
           const palletCharge = parseFloat(entry.palletcharge || '0') || 0;
-          const customChargeCadMt = parseFloat(entry.customchargecadmt || '0') || 0;
-          const customChargeLabel = (entry.customchargelabel || '').trim();
+          // Custom charges: "BonSucro=5; Other=2" (customCharges), or the older
+          // single-charge columns (customChargeCadMt / customChargeLabel).
+          const importedCharges: CustomCharge[] = String(entry.customcharges || '').split(/[;|]/).map((part: string, k: number) => {
+            const m = /^(.*?)[=:]\s*(-?[\d.,]+)\s*$/.exec(part.trim());
+            return m ? { id: `CC-${Date.now()}-${k}`, label: m[1].trim(), amountCadMt: parseFloat(m[2].replace(/,/g, '')) || 0 } : null;
+          }).filter((x: CustomCharge | null): x is CustomCharge => !!x && !!x.amountCadMt);
+          const legacyCharge = parseFloat(entry.customchargecadmt || '0') || 0;
+          if (!importedCharges.length && legacyCharge) importedCharges.push({ id: `CC-${Date.now()}-0`, label: (entry.customchargelabel || '').trim(), amountCadMt: legacyCharge });
           const paymentTerms = entry.paymentterms || '';
           const palletType = entry.pallettype || '';
           const margin = parseFloat(entry.margin || '0') || 0;
@@ -5054,8 +5060,7 @@ export default function App() {
               deliveredFreight: deliveredFreight || c.deliveredFreight,
               exportDuty: exportDuty || c.exportDuty,
               palletCharge: palletCharge || c.palletCharge,
-              customChargeCadMt: customChargeCadMt || c.customChargeCadMt,
-              customChargeLabel: customChargeLabel || c.customChargeLabel,
+              ...(importedCharges.length ? { customCharges: importedCharges } : {}),
               paymentTerms: paymentTerms || c.paymentTerms,
               palletType: (palletType || c.palletType) as any,
               margin: margin || c.margin,
@@ -5102,8 +5107,7 @@ export default function App() {
             deliveredFreight: deliveredFreight || undefined,
             exportDuty: exportDuty || undefined,
             palletCharge: palletCharge || undefined,
-            customChargeCadMt: customChargeCadMt || undefined,
-            customChargeLabel: customChargeLabel || undefined,
+            ...(importedCharges.length ? { customCharges: importedCharges } : {}),
             paymentTerms: paymentTerms || undefined,
             palletType: (palletType || undefined) as any,
             margin: margin || undefined,
@@ -19441,7 +19445,7 @@ export default function App() {
       const contractsRemaining = filteredContracts.length - visibleContracts.length;
       const inactiveCount = contracts.filter(c => c.active === false).length;
 
-      const contractCsvHeaders = ['contractNumber', 'status', 'customerNumber', 'customerName', 'itasName', 'contractDate', 'contractVolume', 'volumeTaken', 'startDate', 'endDate', 'skuName', 'origin', 'destination', 'Price/MT', 'currency', 'fxRate', 'rawPriceUsdMt', 'oceanFreightUsdMt', 'deliveredFreight', 'exportDuty', 'palletCharge', 'customChargeCadMt', 'customChargeLabel', 'margin', 'shippingTerms', 'paymentTerms', 'palletType', 'notes'];
+      const contractCsvHeaders = ['contractNumber', 'status', 'customerNumber', 'customerName', 'itasName', 'contractDate', 'contractVolume', 'volumeTaken', 'startDate', 'endDate', 'skuName', 'origin', 'destination', 'Price/MT', 'currency', 'fxRate', 'rawPriceUsdMt', 'oceanFreightUsdMt', 'deliveredFreight', 'exportDuty', 'palletCharge', 'customCharges', 'margin', 'shippingTerms', 'paymentTerms', 'palletType', 'notes'];
       const contractExportSheets = (): SheetSpec[] => [{
         sheetName: 'Contracts',
         title: 'Contract Management',
@@ -19993,12 +19997,12 @@ export default function App() {
                                   <label className="text-[10px] uppercase font-bold opacity-50">Pallet Charge</label>
                                   <div className="text-xs font-bold">{c.palletCharge ? `$${fmtN(c.palletCharge, 2)}/MT` : '—'}</div>
                                 </div>
-                                {!!c.customChargeCadMt && (
-                                  <div className="space-y-1">
-                                    <label className="text-[10px] uppercase font-bold opacity-50">{c.customChargeLabel || 'Custom Charge'}</label>
-                                    <div className="text-xs font-bold">CAD ${fmtN(c.customChargeCadMt, 2)}/MT</div>
+                                {contractCustomCharges(c).filter(x => Number(x.amountCadMt)).map(x => (
+                                  <div key={x.id} className="space-y-1">
+                                    <label className="text-[10px] uppercase font-bold opacity-50">{x.label || 'Custom Charge'}</label>
+                                    <div className="text-xs font-bold">CAD ${fmtN(x.amountCadMt, 2)}/MT</div>
                                   </div>
-                                )}
+                                ))}
                                 <div className="space-y-1">
                                   <label className="text-[10px] uppercase font-bold opacity-50">FX Rate</label>
                                   <div className="text-xs font-bold">{fmtN(c.fxRate, 2) || '—'}</div>
@@ -27675,580 +27679,648 @@ export default function App() {
                   <X size={20} />
                 </button>
               </div>
-              <div className="p-6 space-y-4">
-                <div className="grid grid-cols-2 gap-6">
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Contract Number</label>
-                    <input
-                      type="text"
-                      value={editingContract.contractNumber}
-                      onChange={(e) => setEditingContract({ ...editingContract, contractNumber: e.target.value })}
-                      placeholder="ITAS contract number"
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none placeholder:text-gray-400 placeholder:italic"
-                    />
+              <div className="p-6 space-y-5 bg-[#E4E3E0]">
+                <section className="border border-[#141414] bg-white">
+                  <div className="px-4 py-2 border-b border-[#141414] bg-[#F5F5F3] flex items-baseline gap-3">
+                    <h4 className="text-[11px] font-bold uppercase tracking-widest">Contract Terms</h4>
+                    <span className="text-[10px] opacity-50">Customer, agreement, period, volume and terms</span>
                   </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Customer Name</label>
-                    <select
-                      value={editingContract.customerName}
-                      onChange={(e) => {
-                        const selectedCust = customers.find(c => c.name === e.target.value);
-                        setEditingContract({
-                          ...editingContract,
-                          customerName: e.target.value,
-                          customerNumber: selectedCust?.customerNumber || selectedCust?.id || editingContract.customerNumber
-                        });
-                      }}
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
-                    >
-                      <option value="">Select Customer</option>
-                      {customers.map(c => <option key={c.id} value={c.name}>{c.name}</option>)}
-                    </select>
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Customer No.</label>
-                    <input
-                      type="text"
-                      value={editingContract.customerNumber || ''}
-                      onChange={(e) => setEditingContract({ ...editingContract, customerNumber: e.target.value })}
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">ITAS Name</label>
-                    <input
-                      type="text"
-                      value={editingContract.itasName || ''}
-                      onChange={(e) => setEditingContract({ ...editingContract, itasName: e.target.value || undefined })}
-                      placeholder={customers.find(cu => cu.id === editingContract.customerNumber || cu.name === editingContract.customerName)?.itasCustomerName || '—'}
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none placeholder:text-gray-400 placeholder:italic"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Volume (MT)</label>
-                    <DecimalInput
-                      value={editingContract.contractVolume || undefined}
-                      onValue={(v) => setEditingContract({ ...editingContract, contractVolume: v ?? 0 })}
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Agreement</label>
-                    {(() => {
-                      // The customer's agreements (plus the one it's on, whatever its state).
-                      const ec = editingContract;
-                      const cust = customers.find(c => c.id === ec.customerNumber || c.customerNumber === ec.customerNumber) || customers.find(c => c.name === ec.customerName);
-                      const mine = agreements.filter(a => (a.active !== false && agreementIsForCustomer(a, cust, ec.customerName)) || a.id === ec.agreementId);
-                      // Left to book for THIS contract: the cap less every other contract on it.
-                      const others = contracts.filter(c => c.id !== ec.id);
-                      const leftFor = (a: Agreement) => { const cap = agreementCap(a); return cap > 0 ? cap - agreementContractedVolume(a.id, others) : null; };
-                      const cur = agreements.find(a => a.id === ec.agreementId);
-                      const curLeft = cur ? leftFor(cur) : null;
-                      return (
-                        <>
-                          <select
-                            value={ec.agreementId || ''}
-                            onChange={(e) => {
-                              const a = agreements.find(x => x.id === e.target.value);
-                              // The agreement's terms fill the contract (see contractWithAgreement).
-                              if (a) setEditingContract(contractWithAgreement(ec, a));
-                              else { const { agreementId: _id, agreementNumber: _num, ...rest } = ec; setEditingContract(rest as Contract); }
-                            }}
-                            className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
-                          >
-                            <option value="">{mine.length ? 'No agreement' : 'No agreements for this customer'}</option>
-                            {ec.agreementId && !cur && <option value={ec.agreementId}>{ec.agreementNumber || ec.agreementId} (not found)</option>}
-                            {mine.map(a => {
-                              const l = leftFor(a);
-                              return <option key={a.id} value={a.id}>{a.agreementNumber}{a.active === false ? ' (inactive)' : ''}{l !== null ? ` · ${fmtN(l, 2)} MT available` : ''}</option>;
-                            })}
-                          </select>
-                          <div className="text-[10px] opacity-50">Picking an agreement fills its origin, shipping and payment terms, margin, ocean freight, yield / loss and product differentials.</div>
-                          {cur && curLeft !== null && (ec.contractVolume || 0) > curLeft + 1e-6 && (
-                            <div className="text-[10px] font-bold text-red-700">{fmtN(ec.contractVolume || 0, 2)} MT is more than agreement {cur.agreementNumber} allows for this contract ({fmtN(curLeft, 2)} MT).</div>
-                          )}
-                        </>
-                      );
-                    })()}
-                  </div>
-                  {(() => {
-                    // Calculated from this menu's pricing fields only (no live
-                    // market data). Incomplete build-up → the stored price is kept.
-                    const pc = calcContractPrice(editingContract);
-                    const cur = editingContract.currency || '';
-                    const money = (v?: number) => (v === undefined ? '—' : `${cur ? cur + ' ' : ''}$${v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
-                    const changed = pc.complete && Math.abs((pc.final ?? 0) - (editingContract.finalPrice || 0)) >= 0.005;
-                    // Incomplete build-up: the stored price, moved by a changed custom charge.
-                    const storedNow = pc.complete ? null : storedPriceWithCharge(editingContract, contracts.find(c => c.id === editingContract.id));
-                    const storedMoved = storedNow !== null && Math.abs(storedNow - (editingContract.finalPrice || 0)) >= 0.005;
-                    return (
-                      <>
-                        <div className="space-y-1">
-                          <label className="text-[10px] uppercase font-bold opacity-50">Final Price (per MT) <span className="text-[8px] opacity-60">calculated</span></label>
-                          <div className={`w-full border p-3 text-sm font-mono font-bold ${pc.complete ? 'bg-emerald-50 border-emerald-700' : 'bg-gray-100 border-[#141414]/30 text-gray-600'}`}
-                            title="Bulk Base + Delivered Freight + Export Duty + Pallet Charge + Custom Charge, × 1.02 on 2% / Net 15">
-                            {pc.complete ? money(pc.final) : money((storedNow ?? editingContract.finalPrice) || undefined)}
-                          </div>
-                          {pc.complete && changed && (
-                            <div className="text-[10px] text-emerald-800">Was {money(editingContract.finalPrice || undefined)} — saves as {money(pc.final)}.</div>
-                          )}
-                          {!pc.complete && (
-                            <div className="text-[10px] text-amber-700">Not calculated — fill in {pc.missing.join(', ')}. The stored price is kept{storedMoved ? <>, plus the custom charge change: was {money(editingContract.finalPrice || undefined)}, saves as {money(storedNow!)}</> : null}{storedNow === null ? <> — enter the FX Rate to convert the custom charge (CAD) to USD</> : null}.</div>
-                          )}
-                        </div>
-                        <div className="space-y-1">
-                          <label className="text-[10px] uppercase font-bold opacity-50">Bulk Base Price (per MT) <span className="text-[8px] opacity-60">calculated</span></label>
-                          <div className={`w-full border p-3 text-sm font-mono font-bold ${pc.complete ? 'bg-emerald-50 border-emerald-700' : 'bg-gray-100 border-[#141414]/30 text-gray-600'}`}
-                            title="((Raws + Ocean Freight) × Yield × FX + Margin) × (1 + Sugar Loss %) + Supply Chain">
-                            {pc.complete ? money(pc.bulkBase) : money(editingContract.bulkBasePrice)}
-                          </div>
-                          <div className="text-[10px] opacity-50">Before delivered freight, duty, pallets and payment terms.</div>
-                        </div>
-                      </>
-                    );
-                  })()}
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Contract Date</label>
-                    <input
-                      type="date"
-                      value={toDateInputValue(editingContract.contractDate)}
-                      onChange={(e) => setEditingContract({ ...editingContract, contractDate: e.target.value || undefined })}
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Status</label>
-                    <select
-                      value={editingContract.active === false ? 'inactive' : 'active'}
-                      onChange={(e) => setEditingContract({ ...editingContract, active: e.target.value === 'active' })}
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
-                    >
-                      <option value="active">Active</option>
-                      <option value="inactive">Inactive</option>
-                    </select>
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Start Date</label>
-                    <input
-                      type="date"
-                      value={toDateInputValue(editingContract.startDate)}
-                      onChange={(e) => setEditingContract({ ...editingContract, startDate: e.target.value })}
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">End Date</label>
-                    <input
-                      type="date"
-                      value={toDateInputValue(editingContract.endDate)}
-                      onChange={(e) => setEditingContract({ ...editingContract, endDate: e.target.value })}
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Location</label>
-                    <select
-                      value={editingContract.origin || ''}
-                      onChange={(e) => setEditingContract({ ...editingContract, origin: e.target.value })}
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
-                    >
-                      <option value="">Select Location</option>
-                      {activeLocations.map(l => <option key={l.id} value={l.name}>{l.name}</option>)}
-                    </select>
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Delivered</label>
-                    <select
-                      value={isContractDelivered(editingContract) ? 'yes' : 'no'}
-                      onChange={(e) => setEditingContract({ ...editingContract, delivered: e.target.value === 'yes' })}
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
-                      title="Not delivered: the contract's Origin shows the location's Port of Origin"
-                    >
-                      <option value="no">No — buyer collects (Origin = Port of Origin)</option>
-                      <option value="yes">Yes — delivered</option>
-                    </select>
-                    {!isContractDelivered(editingContract) && (
-                      <div className="text-[10px] opacity-60">Origin shows as: {contractPortOfOrigin(editingContract) || <span className="text-amber-700">no Port of Origin on this location — set it in Supply Chain → Locations</span>}</div>
-                    )}
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Shipping Terms</label>
-                    <select
-                      value={editingContract.shippingTerms || ''}
-                      onChange={(e) => setEditingContract({ ...editingContract, shippingTerms: e.target.value })}
-                      title={shippingTermsList.find(t => t.name === editingContract.shippingTerms)?.description || ''}
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
-                    >
-                      <option value="">Select Terms</option>
-                      {/* Options come from the Shipping Terms table (Supply Chain page).
-                          A saved value that isn't in the list is kept as a fallback option. */}
-                      {shippingTermsList.filter(t => t.name).map(t => (
-                        <option key={t.id} value={t.name}>{t.name}{t.description ? ` — ${t.description}` : ''}</option>
-                      ))}
-                      {editingContract.shippingTerms && !shippingTermsList.some(t => t.name === editingContract.shippingTerms) && (
-                        <option value={editingContract.shippingTerms}>{editingContract.shippingTerms}</option>
-                      )}
-                    </select>
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Payment Terms</label>
-                    <select
-                      value={editingContract.paymentTerms || ''}
-                      onChange={(e) => setEditingContract({ ...editingContract, paymentTerms: e.target.value || undefined })}
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
-                    >
-                      <option value="">Select...</option>
-                      {PAYMENT_TERMS_OPTIONS.map(t => <option key={t} value={t}>{t}</option>)}
-                    </select>
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Pallet Type</label>
-                    <select
-                      value={editingContract.palletType || ''}
-                      onChange={(e) => setEditingContract({ ...editingContract, palletType: e.target.value as any })}
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
-                    >
-                      <option value="">None</option>
-                      <option value="CHEP">CHEP Pallet</option>
-                      <option value="One Way">One Way Pallet</option>
-                    </select>
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Margin (CAD/MT)</label>
-                    <DecimalInput
-                      value={editingContract.margin || undefined}
-                      onValue={(v) => setEditingContract({ ...editingContract, margin: v ?? 0 })}
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Bulk Product</label>
-                    {(() => {
-                      // Bulk Granulated / Molasses choices. A contract saved before
-                      // Bulk Product existed is matched by its short form (skuName
-                      // "GC100"); anything else it carries stays listed as-is.
-                      const opts = bulkProductOptions(editingContract.bulkProductKey);
-                      const sku = (editingContract.skuName || '').trim();
-                      const formatOnly = /^(bulk|bag|bags|tote|totes|liquid)$/i.test(sku);
-                      const matched = editingContract.bulkProductKey
-                        || (!formatOnly && sku ? opts.find(o => o.short.toUpperCase() === sku.toUpperCase() || o.label === sku)?.key : '')
-                        || '';
-                      const legacy = !matched && sku && !formatOnly ? `__sku:${sku}` : '';
-                      return (
-                        <select
-                          value={matched || legacy}
-                          onChange={(e) => {
-                            const o = opts.find(x => x.key === e.target.value);
-                            if (!o) return;
-                            setEditingContract({ ...editingContract, bulkProductKey: o.key, bulkProduct: o.label, skuName: o.short || o.label });
-                          }}
-                          className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
-                        >
-                          <option value="">Select Bulk Product</option>
-                          {legacy && <option value={legacy}>{productNameToDisplay(sku) || sku} (current)</option>}
-                          {opts.map(o => (
-                            <option key={o.key} value={o.key}>{o.short && o.short !== o.label ? `${o.short} — ${o.label}` : o.label}</option>
-                          ))}
-                        </select>
-                      );
-                    })()}
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Destination</label>
-                    <input
-                      type="text"
-                      value={editingContract.destination || ''}
-                      onChange={(e) => setEditingContract({ ...editingContract, destination: e.target.value })}
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Currency</label>
-                    <select
-                      value={editingContract.currency || ''}
-                      onChange={(e) => setEditingContract({ ...editingContract, currency: e.target.value })}
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
-                    >
-                      <option value="">Select</option>
-                      <option value="CAD">CAD</option>
-                      <option value="USD">USD</option>
-                    </select>
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">FX Rate</label>
-                    <DecimalInput
-                      value={editingContract.fxRate}
-                      onValue={(v) => setEditingContract({ ...editingContract, fxRate: v })}
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Raws (USD/cwt)</label>
-                    {/* Entered and shown in USD/cwt (the #11 quoting unit); stored as USD/MT. */}
-                    <DecimalInput
-                      value={(() => { const v = rawPriceUsdCwt(editingContract.rawPriceUsdMt); return v === null ? undefined : Math.round(v * 10000) / 10000; })()}
-                      onValue={(cwt) => setEditingContract({
-                        ...editingContract,
-                        rawPriceUsdMt: cwt === undefined || cwt <= 0 ? undefined : cwt * MT_TO_CWT,
-                      })}
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Ocean Freight (USD/MT)</label>
-                    <DecimalInput
-                      value={editingContract.oceanFreightUsdMt}
-                      onValue={(v) => setEditingContract({ ...editingContract, oceanFreightUsdMt: v === undefined || v < 0 ? undefined : v })}
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Yield Loss Multiplier</label>
-                    <DecimalInput
-                      value={editingContract.yieldLossMultiplier}
-                      onValue={(v) => setEditingContract({ ...editingContract, yieldLossMultiplier: v && v > 0 ? v : undefined })}
-                      placeholder={`${DEFAULT_YIELD_LOSS} (default)`}
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none placeholder:text-gray-400 placeholder:italic"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Sugar Loss %</label>
-                    <DecimalInput
-                      value={editingContract.sugarLossPct}
-                      onValue={(v) => setEditingContract({ ...editingContract, sugarLossPct: v ? v : undefined })}
-                      placeholder="0"
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none placeholder:text-gray-400"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Supply Chain (per MT)</label>
-                    <DecimalInput
-                      value={editingContract.supplyChainCostMt}
-                      onValue={(v) => setEditingContract({ ...editingContract, supplyChainCostMt: v ? v : undefined })}
-                      placeholder="0"
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none placeholder:text-gray-400"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Delivered Freight</label>
-                    {/* Blank when the contract has no freight (0 is not shown). */}
-                    <DecimalInput
-                      value={editingContract.deliveredFreight || undefined}
-                      onValue={(v) => setEditingContract({ ...editingContract, deliveredFreight: v ? v : undefined })}
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Export Duty</label>
-                    {/* Blank when no duty was added to the contract (0 is not shown). */}
-                    <DecimalInput
-                      value={editingContract.exportDuty || undefined}
-                      onValue={(v) => setEditingContract({ ...editingContract, exportDuty: v ? v : undefined })}
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Pallet Charge</label>
-                    <DecimalInput
-                      value={editingContract.palletCharge}
-                      onValue={(v) => setEditingContract({ ...editingContract, palletCharge: v })}
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Custom Charge (CAD/MT)</label>
-                    {/* Added to the price per MT (÷ FX on a USD contract), e.g. a BonSucro charge. */}
-                    <DecimalInput
-                      value={editingContract.customChargeCadMt || undefined}
-                      onValue={(v) => setEditingContract({ ...editingContract, customChargeCadMt: v ? v : undefined })}
-                      placeholder="0"
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none placeholder:text-gray-400"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Custom Charge — Description</label>
-                    <input
-                      type="text"
-                      value={editingContract.customChargeLabel || ''}
-                      onChange={(e) => setEditingContract({ ...editingContract, customChargeLabel: e.target.value || undefined })}
-                      placeholder="e.g. BonSucro"
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none placeholder:text-gray-400 placeholder:italic"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Volume Taken (MT) <span className="text-[8px] opacity-40">(table shows invoiced total)</span></label>
-                    <DecimalInput
-                      value={editingContract.volumeTaken || undefined}
-                      onValue={(v) => setEditingContract({ ...editingContract, volumeTaken: v ?? 0 })}
-                      className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-1">
-                  <label className="text-[10px] uppercase font-bold opacity-50">Notes</label>
-                  <textarea
-                    value={editingContract.notes || ''}
-                    onChange={(e) => setEditingContract({ ...editingContract, notes: e.target.value || undefined })}
-                    rows={2}
-                    className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none resize-y"
-                  />
-                </div>
-
-                {/* Allowed to Draw — extra customers authorized to use this contract */}
-                <div className="bg-[#F5F5F5] p-4 border border-[#141414]/10 space-y-3">
-                  <div className="text-[10px] uppercase font-bold opacity-50 border-b border-[#141414]/10 pb-2">Allowed to Draw — Additional Customers</div>
-                  <p className="text-[10px] opacity-50">The primary customer{editingContract.customerName ? ` (${editingContract.customerName})` : ''} and its customer group can always draw on this contract. Add other customers who may also use it — e.g. Ventura on a Nestle contract.</p>
-                  <div className="flex flex-wrap gap-2">
-                    {(editingContract.allowedCustomerIds || []).map(id => {
-                      const c = customers.find(x => x.id === id);
-                      return (
-                        <span key={id} className="inline-flex items-center gap-1 bg-white border border-[#141414] px-2 py-1 text-xs font-bold">
-                          {c?.name || id}
-                          <button type="button" onClick={() => setEditingContract({ ...editingContract, allowedCustomerIds: (editingContract.allowedCustomerIds || []).filter(x => x !== id) })} className="opacity-60 hover:opacity-100" title="Remove"><X size={11} /></button>
-                        </span>
-                      );
-                    })}
-                    {(editingContract.allowedCustomerIds || []).length === 0 && <span className="text-[10px] opacity-40 italic">None added.</span>}
-                  </div>
-                  <select
-                    value=""
-                    onChange={(e) => {
-                      const id = e.target.value;
-                      if (!id) return;
-                      setEditingContract({ ...editingContract, allowedCustomerIds: Array.from(new Set([...(editingContract.allowedCustomerIds || []), id])) });
-                    }}
-                    className="w-full bg-white border border-[#141414] p-3 text-sm outline-none"
-                  >
-                    <option value="">+ Add a customer allowed to draw…</option>
-                    {customersSorted
-                      .filter(c => c.name !== editingContract.customerName && !(editingContract.allowedCustomerIds || []).includes(c.id))
-                      .map(c => <option key={c.id} value={c.id}>{c.name}{c.customerNumber ? ` (${c.customerNumber})` : ''}</option>)}
-                  </select>
-                </div>
-
-                {/* Contract Lines Section */}
-                <div className="bg-[#F5F5F5] p-4 border border-[#141414]/10 space-y-3">
-                  <div className="text-[10px] uppercase font-bold opacity-50 border-b border-[#141414]/10 pb-2">Contract Lines — Product Specific Pricing</div>
-                  <div className="grid grid-cols-[1fr_auto_auto] gap-2 items-end">
+                  <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="space-y-1">
-                      <label className="text-[10px] uppercase font-bold opacity-60">Product</label>
+                      <label className="text-[10px] uppercase font-bold opacity-50">Contract Number</label>
+                      <input
+                        type="text"
+                        value={editingContract.contractNumber}
+                        onChange={(e) => setEditingContract({ ...editingContract, contractNumber: e.target.value })}
+                        placeholder="ITAS contract number"
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none placeholder:text-gray-400 placeholder:italic"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold opacity-50">Customer Name</label>
                       <select
-                        id="editContractLineProduct"
-                        className="w-full bg-white border border-[#141414] p-2 text-xs focus:outline-none"
+                        value={editingContract.customerName}
+                        onChange={(e) => {
+                          const selectedCust = customers.find(c => c.name === e.target.value);
+                          setEditingContract({
+                            ...editingContract,
+                            customerName: e.target.value,
+                            customerNumber: selectedCust?.customerNumber || selectedCust?.id || editingContract.customerNumber
+                          });
+                        }}
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
                       >
-                        <option value="">Select Product</option>
-                        {/* Same catalog as the order line-item picker: the stored
-                            value (o.value) is what order lines carry, so contract-line
-                            matching (cl.productName === lineItem.productName) stays
-                            aligned, while the label shows the real product name. */}
-                        {buildOrderProductOptions(undefined, { selectableOnly: true })
-                          .filter(o => o.value && !(editingContract.contractLines || []).some(cl => (cl.productKey ? cl.productKey === o.key : cl.productName === o.value)))
-                          .map(o => (
-                            <option key={o.key} value={o.key}>{o.location ? `${o.label} — ${o.location}` : o.label}</option>
-                          ))}
+                        <option value="">Select Customer</option>
+                        {customers.map(c => <option key={c.id} value={c.name}>{c.name}</option>)}
                       </select>
                     </div>
                     <div className="space-y-1">
-                      <label className="text-[10px] uppercase font-bold opacity-60">Differential (CAD/MT)</label>
+                      <label className="text-[10px] uppercase font-bold opacity-50">Customer No.</label>
                       <input
-                        id="editContractLineDiff"
-                        type="number"
-                        defaultValue={0}
-                        step="0.01"
-                        className="w-28 bg-white border border-[#141414] p-2 text-xs focus:outline-none"
+                        type="text"
+                        value={editingContract.customerNumber || ''}
+                        onChange={(e) => setEditingContract({ ...editingContract, customerNumber: e.target.value })}
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
                       />
                     </div>
-                    <button
-                      onClick={() => {
-                        const productEl = document.getElementById('editContractLineProduct') as HTMLSelectElement;
-                        const diffEl = document.getElementById('editContractLineDiff') as HTMLInputElement;
-                        // The picker's value is the exact product (QA / SKU id): store
-                        // it with the line so a "Bag" line knows which bag (and its
-                        // unit weight) — the catalog value alone is shared.
-                        const opt = buildOrderProductOptions(undefined, { selectableOnly: true }).find(o => o.key === productEl?.value);
-                        const productName = opt?.value;
-                        const diff = parseFloat(diffEl?.value) || 0;
-                        if (!opt || !productName) return;
-                        // Differentials are CAD; a USD contract adds CAD ÷ its FX rate.
-                        const linePrice = contractLinePrice(editingContract, calcContractPrice(editingContract).final ?? editingContract.finalPrice, diff);
-                        if (linePrice === null) {
-                          setErrorBox('Enter this contract\'s FX Rate first. Differentials are in CAD, and a USD contract needs its FX rate to convert them.');
-                          return;
-                        }
-                        const newLine: ContractLine = {
-                          id: `CL-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
-                          productName,
-                          productKey: opt.key,
-                          productDisplayName: opt.label,
-                          differentialCadMt: diff,
-                          finalPriceMt: linePrice
-                        };
-                        setEditingContract({
-                          ...editingContract,
-                          contractLines: [...(editingContract.contractLines || []), newLine]
-                        });
-                        if (productEl) productEl.value = '';
-                        if (diffEl) diffEl.value = '0';
-                      }}
-                      className="py-2 px-3 bg-[#141414] text-[#E4E3E0] text-xs font-bold uppercase hover:bg-opacity-80 transition-colors"
-                    >
-                      <Plus size={14} />
-                    </button>
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold opacity-50">ITAS Name</label>
+                      <input
+                        type="text"
+                        value={editingContract.itasName || ''}
+                        onChange={(e) => setEditingContract({ ...editingContract, itasName: e.target.value || undefined })}
+                        placeholder={customers.find(cu => cu.id === editingContract.customerNumber || cu.name === editingContract.customerName)?.itasCustomerName || '—'}
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none placeholder:text-gray-400 placeholder:italic"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold opacity-50">Agreement</label>
+                      {(() => {
+                        // The customer's agreements (plus the one it's on, whatever its state).
+                        const ec = editingContract;
+                        const cust = customers.find(c => c.id === ec.customerNumber || c.customerNumber === ec.customerNumber) || customers.find(c => c.name === ec.customerName);
+                        const mine = agreements.filter(a => (a.active !== false && agreementIsForCustomer(a, cust, ec.customerName)) || a.id === ec.agreementId);
+                        // Left to book for THIS contract: the cap less every other contract on it.
+                        const others = contracts.filter(c => c.id !== ec.id);
+                        const leftFor = (a: Agreement) => { const cap = agreementCap(a); return cap > 0 ? cap - agreementContractedVolume(a.id, others) : null; };
+                        const cur = agreements.find(a => a.id === ec.agreementId);
+                        const curLeft = cur ? leftFor(cur) : null;
+                        return (
+                          <>
+                            <select
+                              value={ec.agreementId || ''}
+                              onChange={(e) => {
+                                const a = agreements.find(x => x.id === e.target.value);
+                                // The agreement's terms fill the contract (see contractWithAgreement).
+                                if (a) setEditingContract(contractWithAgreement(ec, a));
+                                else { const { agreementId: _id, agreementNumber: _num, ...rest } = ec; setEditingContract(rest as Contract); }
+                              }}
+                              className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
+                            >
+                              <option value="">{mine.length ? 'No agreement' : 'No agreements for this customer'}</option>
+                              {ec.agreementId && !cur && <option value={ec.agreementId}>{ec.agreementNumber || ec.agreementId} (not found)</option>}
+                              {mine.map(a => {
+                                const l = leftFor(a);
+                                return <option key={a.id} value={a.id}>{a.agreementNumber}{a.active === false ? ' (inactive)' : ''}{l !== null ? ` · ${fmtN(l, 2)} MT available` : ''}</option>;
+                              })}
+                            </select>
+                            <div className="text-[10px] opacity-50">Picking an agreement fills its origin, shipping and payment terms, margin, ocean freight, yield / loss and product differentials.</div>
+                            {cur && curLeft !== null && (ec.contractVolume || 0) > curLeft + 1e-6 && (
+                              <div className="text-[10px] font-bold text-red-700">{fmtN(ec.contractVolume || 0, 2)} MT is more than agreement {cur.agreementNumber} allows for this contract ({fmtN(curLeft, 2)} MT).</div>
+                            )}
+                          </>
+                        );
+                      })()}
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold opacity-50">Status</label>
+                      <select
+                        value={editingContract.active === false ? 'inactive' : 'active'}
+                        onChange={(e) => setEditingContract({ ...editingContract, active: e.target.value === 'active' })}
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
+                      >
+                        <option value="active">Active</option>
+                        <option value="inactive">Inactive</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold opacity-50">Contract Date</label>
+                      <input
+                        type="date"
+                        value={toDateInputValue(editingContract.contractDate)}
+                        onChange={(e) => setEditingContract({ ...editingContract, contractDate: e.target.value || undefined })}
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold opacity-50">Start Date</label>
+                      <input
+                        type="date"
+                        value={toDateInputValue(editingContract.startDate)}
+                        onChange={(e) => setEditingContract({ ...editingContract, startDate: e.target.value })}
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold opacity-50">End Date</label>
+                      <input
+                        type="date"
+                        value={toDateInputValue(editingContract.endDate)}
+                        onChange={(e) => setEditingContract({ ...editingContract, endDate: e.target.value })}
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold opacity-50">Volume (MT)</label>
+                      <DecimalInput
+                        value={editingContract.contractVolume || undefined}
+                        onValue={(v) => setEditingContract({ ...editingContract, contractVolume: v ?? 0 })}
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold opacity-50">Volume Taken (MT) <span className="text-[8px] opacity-40">(table shows invoiced total)</span></label>
+                      <DecimalInput
+                        value={editingContract.volumeTaken || undefined}
+                        onValue={(v) => setEditingContract({ ...editingContract, volumeTaken: v ?? 0 })}
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold opacity-50">Shipping Terms</label>
+                      <select
+                        value={editingContract.shippingTerms || ''}
+                        onChange={(e) => setEditingContract({ ...editingContract, shippingTerms: e.target.value })}
+                        title={shippingTermsList.find(t => t.name === editingContract.shippingTerms)?.description || ''}
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
+                      >
+                        <option value="">Select Terms</option>
+                        {/* Options come from the Shipping Terms table (Supply Chain page).
+                            A saved value that isn't in the list is kept as a fallback option. */}
+                        {shippingTermsList.filter(t => t.name).map(t => (
+                          <option key={t.id} value={t.name}>{t.name}{t.description ? ` — ${t.description}` : ''}</option>
+                        ))}
+                        {editingContract.shippingTerms && !shippingTermsList.some(t => t.name === editingContract.shippingTerms) && (
+                          <option value={editingContract.shippingTerms}>{editingContract.shippingTerms}</option>
+                        )}
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold opacity-50">Payment Terms</label>
+                      <select
+                        value={editingContract.paymentTerms || ''}
+                        onChange={(e) => setEditingContract({ ...editingContract, paymentTerms: e.target.value || undefined })}
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
+                      >
+                        <option value="">Select...</option>
+                        {PAYMENT_TERMS_OPTIONS.map(t => <option key={t} value={t}>{t}</option>)}
+                      </select>
+                    </div>
                   </div>
+                  <div className="px-4 pb-4">
+                    {/* Allowed to Draw — extra customers authorized to use this contract */}
+                    <div className="bg-[#F5F5F5] p-4 border border-[#141414]/10 space-y-3">
+                      <div className="text-[10px] uppercase font-bold opacity-50 border-b border-[#141414]/10 pb-2">Allowed to Draw — Additional Customers</div>
+                      <p className="text-[10px] opacity-50">The primary customer{editingContract.customerName ? ` (${editingContract.customerName})` : ''} and its customer group can always draw on this contract. Add other customers who may also use it — e.g. Ventura on a Nestle contract.</p>
+                      <div className="flex flex-wrap gap-2">
+                        {(editingContract.allowedCustomerIds || []).map(id => {
+                          const c = customers.find(x => x.id === id);
+                          return (
+                            <span key={id} className="inline-flex items-center gap-1 bg-white border border-[#141414] px-2 py-1 text-xs font-bold">
+                              {c?.name || id}
+                              <button type="button" onClick={() => setEditingContract({ ...editingContract, allowedCustomerIds: (editingContract.allowedCustomerIds || []).filter(x => x !== id) })} className="opacity-60 hover:opacity-100" title="Remove"><X size={11} /></button>
+                            </span>
+                          );
+                        })}
+                        {(editingContract.allowedCustomerIds || []).length === 0 && <span className="text-[10px] opacity-40 italic">None added.</span>}
+                      </div>
+                      <select
+                        value=""
+                        onChange={(e) => {
+                          const id = e.target.value;
+                          if (!id) return;
+                          setEditingContract({ ...editingContract, allowedCustomerIds: Array.from(new Set([...(editingContract.allowedCustomerIds || []), id])) });
+                        }}
+                        className="w-full bg-white border border-[#141414] p-3 text-sm outline-none"
+                      >
+                        <option value="">+ Add a customer allowed to draw…</option>
+                        {customersSorted
+                          .filter(c => c.name !== editingContract.customerName && !(editingContract.allowedCustomerIds || []).includes(c.id))
+                          .map(c => <option key={c.id} value={c.id}>{c.name}{c.customerNumber ? ` (${c.customerNumber})` : ''}</option>)}
+                      </select>
+                    </div>
+                  </div>
+                </section>
 
-                  {(editingContract.contractLines || []).length > 0 && (
-                    <div className="border border-[#141414]/10 overflow-hidden">
-                      <table className="std-table w-full">
-                        <thead>
-                          <tr className="bg-[#141414] text-[#E4E3E0] text-[10px] uppercase">
-                            <th className="p-2 text-left">Product</th>
-                            <th className="p-2 text-right">Differential (CAD/MT)</th>
-                            <th className="p-2 text-right">Differential (USD/MT)</th>
-                            <th className="p-2 text-right">Final Price/MT</th>
-                            <th className="p-2 text-right">Per Unit</th>
-                            <th className="p-2 w-8"></th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {(editingContract.contractLines || []).map(cl => (
-                            <tr key={cl.id} className="border-t border-[#141414]/10 text-xs">
-                              <td className="p-2 font-bold">{cl.productDisplayName || productNameToDisplay(cl.productName) || cl.productName}</td>
-                              {(() => {
-                                const dd = lineDifferentials(editingContract, cl.differentialCadMt || 0);
-                                const live = contractLinePrice(editingContract, calcContractPrice(editingContract).final ?? editingContract.finalPrice, cl.differentialCadMt || 0);
-                                const shown = live ?? cl.finalPriceMt;
-                                const sign = (v: number) => `${v < 0 ? '−' : '+'}$${fmtN(Math.abs(v), 2)}`;
-                                return (
-                                  <>
-                                    <td className="p-2 text-right font-mono">{sign(dd.cad)}</td>
-                                    <td className="p-2 text-right font-mono" title={dd.usd === null ? 'No FX rate on this contract' : `CAD $${fmtN(dd.cad, 2)} ÷ FX ${fmtN(Number(editingContract.fxRate), 4)}`}>{dd.usd === null ? '—' : sign(dd.usd)}</td>
-                                    <td className="p-2 text-right font-bold font-mono">
-                                      {editingContract.currency || ''} ${fmtN(shown, 2)}
-                                      {live !== null && Math.abs(live - (cl.finalPriceMt || 0)) >= 0.005 && <div className="text-[9px] font-normal text-emerald-800">was ${fmtN(cl.finalPriceMt, 2)}</div>}
-                                    </td>
-                                    {(() => { const pu = contractLinePerUnit(cl, shown, editingContract.currency); return (
-                                      <td className="p-2 text-right font-mono">{pu.text}{pu.sub && <div className="text-[9px] opacity-60">{pu.sub}</div>}</td>
-                                    ); })()}
-                                  </>
-                                );
-                              })()}
-                              <td className="p-2">
-                                <button onClick={() => setEditingContract({
-                                  ...editingContract,
-                                  contractLines: (editingContract.contractLines || []).filter(l => l.id !== cl.id)
-                                })} className="p-0.5 hover:bg-red-500 hover:text-white transition-colors">
+                <section className="border border-[#141414] bg-white">
+                  <div className="px-4 py-2 border-b border-[#141414] bg-[#F5F5F3] flex items-baseline gap-3">
+                    <h4 className="text-[11px] font-bold uppercase tracking-widest">Products &amp; Logistics</h4>
+                    <span className="text-[10px] opacity-50">Bulk product, product lines, origin and delivery</span>
+                  </div>
+                  <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold opacity-50">Bulk Product</label>
+                      {(() => {
+                        // Bulk Granulated / Molasses choices. A contract saved before
+                        // Bulk Product existed is matched by its short form (skuName
+                        // "GC100"); anything else it carries stays listed as-is.
+                        const opts = bulkProductOptions(editingContract.bulkProductKey);
+                        const sku = (editingContract.skuName || '').trim();
+                        const formatOnly = /^(bulk|bag|bags|tote|totes|liquid)$/i.test(sku);
+                        const matched = editingContract.bulkProductKey
+                          || (!formatOnly && sku ? opts.find(o => o.short.toUpperCase() === sku.toUpperCase() || o.label === sku)?.key : '')
+                          || '';
+                        const legacy = !matched && sku && !formatOnly ? `__sku:${sku}` : '';
+                        return (
+                          <select
+                            value={matched || legacy}
+                            onChange={(e) => {
+                              const o = opts.find(x => x.key === e.target.value);
+                              if (!o) return;
+                              setEditingContract({ ...editingContract, bulkProductKey: o.key, bulkProduct: o.label, skuName: o.short || o.label });
+                            }}
+                            className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
+                          >
+                            <option value="">Select Bulk Product</option>
+                            {legacy && <option value={legacy}>{productNameToDisplay(sku) || sku} (current)</option>}
+                            {opts.map(o => (
+                              <option key={o.key} value={o.key}>{o.short && o.short !== o.label ? `${o.short} — ${o.label}` : o.label}</option>
+                            ))}
+                          </select>
+                        );
+                      })()}
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold opacity-50">Pallet Type</label>
+                      <select
+                        value={editingContract.palletType || ''}
+                        onChange={(e) => setEditingContract({ ...editingContract, palletType: e.target.value as any })}
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
+                      >
+                        <option value="">None</option>
+                        <option value="CHEP">CHEP Pallet</option>
+                        <option value="One Way">One Way Pallet</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold opacity-50">Location</label>
+                      <select
+                        value={editingContract.origin || ''}
+                        onChange={(e) => setEditingContract({ ...editingContract, origin: e.target.value })}
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
+                      >
+                        <option value="">Select Location</option>
+                        {activeLocations.map(l => <option key={l.id} value={l.name}>{l.name}</option>)}
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold opacity-50">Delivered</label>
+                      <select
+                        value={isContractDelivered(editingContract) ? 'yes' : 'no'}
+                        onChange={(e) => setEditingContract({ ...editingContract, delivered: e.target.value === 'yes' })}
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
+                        title="Not delivered: the contract's Origin shows the location's Port of Origin"
+                      >
+                        <option value="no">No — buyer collects (Origin = Port of Origin)</option>
+                        <option value="yes">Yes — delivered</option>
+                      </select>
+                      {!isContractDelivered(editingContract) && (
+                        <div className="text-[10px] opacity-60">Origin shows as: {contractPortOfOrigin(editingContract) || <span className="text-amber-700">no Port of Origin on this location — set it in Supply Chain → Locations</span>}</div>
+                      )}
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold opacity-50">Destination</label>
+                      <input
+                        type="text"
+                        value={editingContract.destination || ''}
+                        onChange={(e) => setEditingContract({ ...editingContract, destination: e.target.value })}
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
+                      />
+                    </div>
+                  </div>
+                  <div className="px-4 pb-4">
+                    {/* Contract Lines Section */}
+                    <div className="bg-[#F5F5F5] p-4 border border-[#141414]/10 space-y-3">
+                      <div className="text-[10px] uppercase font-bold opacity-50 border-b border-[#141414]/10 pb-2">Contract Lines — Product Specific Pricing</div>
+                      <div className="grid grid-cols-[1fr_auto_auto] gap-2 items-end">
+                        <div className="space-y-1">
+                          <label className="text-[10px] uppercase font-bold opacity-60">Product</label>
+                          <select
+                            id="editContractLineProduct"
+                            className="w-full bg-white border border-[#141414] p-2 text-xs focus:outline-none"
+                          >
+                            <option value="">Select Product</option>
+                            {/* Same catalog as the order line-item picker: the stored
+                                value (o.value) is what order lines carry, so contract-line
+                                matching (cl.productName === lineItem.productName) stays
+                                aligned, while the label shows the real product name. */}
+                            {buildOrderProductOptions(undefined, { selectableOnly: true })
+                              .filter(o => o.value && !(editingContract.contractLines || []).some(cl => (cl.productKey ? cl.productKey === o.key : cl.productName === o.value)))
+                              .map(o => (
+                                <option key={o.key} value={o.key}>{o.location ? `${o.label} — ${o.location}` : o.label}</option>
+                              ))}
+                          </select>
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[10px] uppercase font-bold opacity-60">Differential (CAD/MT)</label>
+                          <input
+                            id="editContractLineDiff"
+                            type="number"
+                            defaultValue={0}
+                            step="0.01"
+                            className="w-28 bg-white border border-[#141414] p-2 text-xs focus:outline-none"
+                          />
+                        </div>
+                        <button
+                          onClick={() => {
+                            const productEl = document.getElementById('editContractLineProduct') as HTMLSelectElement;
+                            const diffEl = document.getElementById('editContractLineDiff') as HTMLInputElement;
+                            // The picker's value is the exact product (QA / SKU id): store
+                            // it with the line so a "Bag" line knows which bag (and its
+                            // unit weight) — the catalog value alone is shared.
+                            const opt = buildOrderProductOptions(undefined, { selectableOnly: true }).find(o => o.key === productEl?.value);
+                            const productName = opt?.value;
+                            const diff = parseFloat(diffEl?.value) || 0;
+                            if (!opt || !productName) return;
+                            // Differentials are CAD; a USD contract adds CAD ÷ its FX rate.
+                            const linePrice = contractLinePrice(editingContract, calcContractPrice(editingContract).final ?? editingContract.finalPrice, diff);
+                            if (linePrice === null) {
+                              setErrorBox('Enter this contract\'s FX Rate first. Differentials are in CAD, and a USD contract needs its FX rate to convert them.');
+                              return;
+                            }
+                            const newLine: ContractLine = {
+                              id: `CL-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+                              productName,
+                              productKey: opt.key,
+                              productDisplayName: opt.label,
+                              differentialCadMt: diff,
+                              finalPriceMt: linePrice
+                            };
+                            setEditingContract({
+                              ...editingContract,
+                              contractLines: [...(editingContract.contractLines || []), newLine]
+                            });
+                            if (productEl) productEl.value = '';
+                            if (diffEl) diffEl.value = '0';
+                          }}
+                          className="py-2 px-3 bg-[#141414] text-[#E4E3E0] text-xs font-bold uppercase hover:bg-opacity-80 transition-colors"
+                        >
+                          <Plus size={14} />
+                        </button>
+                      </div>
+
+                      {(editingContract.contractLines || []).length > 0 && (
+                        <div className="border border-[#141414]/10 overflow-hidden">
+                          <table className="std-table w-full">
+                            <thead>
+                              <tr className="bg-[#141414] text-[#E4E3E0] text-[10px] uppercase">
+                                <th className="p-2 text-left">Product</th>
+                                <th className="p-2 text-right">Differential (CAD/MT)</th>
+                                <th className="p-2 text-right">Differential (USD/MT)</th>
+                                <th className="p-2 text-right">Final Price/MT</th>
+                                <th className="p-2 text-right">Per Unit</th>
+                                <th className="p-2 w-8"></th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {(editingContract.contractLines || []).map(cl => (
+                                <tr key={cl.id} className="border-t border-[#141414]/10 text-xs">
+                                  <td className="p-2 font-bold">{cl.productDisplayName || productNameToDisplay(cl.productName) || cl.productName}</td>
+                                  {(() => {
+                                    const dd = lineDifferentials(editingContract, cl.differentialCadMt || 0);
+                                    const live = contractLinePrice(editingContract, calcContractPrice(editingContract).final ?? editingContract.finalPrice, cl.differentialCadMt || 0);
+                                    const shown = live ?? cl.finalPriceMt;
+                                    const sign = (v: number) => `${v < 0 ? '−' : '+'}$${fmtN(Math.abs(v), 2)}`;
+                                    return (
+                                      <>
+                                        <td className="p-2 text-right font-mono">{sign(dd.cad)}</td>
+                                        <td className="p-2 text-right font-mono" title={dd.usd === null ? 'No FX rate on this contract' : `CAD $${fmtN(dd.cad, 2)} ÷ FX ${fmtN(Number(editingContract.fxRate), 4)}`}>{dd.usd === null ? '—' : sign(dd.usd)}</td>
+                                        <td className="p-2 text-right font-bold font-mono">
+                                          {editingContract.currency || ''} ${fmtN(shown, 2)}
+                                          {live !== null && Math.abs(live - (cl.finalPriceMt || 0)) >= 0.005 && <div className="text-[9px] font-normal text-emerald-800">was ${fmtN(cl.finalPriceMt, 2)}</div>}
+                                        </td>
+                                        {(() => { const pu = contractLinePerUnit(cl, shown, editingContract.currency); return (
+                                          <td className="p-2 text-right font-mono">{pu.text}{pu.sub && <div className="text-[9px] opacity-60">{pu.sub}</div>}</td>
+                                        ); })()}
+                                      </>
+                                    );
+                                  })()}
+                                  <td className="p-2">
+                                    <button onClick={() => setEditingContract({
+                                      ...editingContract,
+                                      contractLines: (editingContract.contractLines || []).filter(l => l.id !== cl.id)
+                                    })} className="p-0.5 hover:bg-red-500 hover:text-white transition-colors">
+                                      <X size={12} />
+                                    </button>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                      <div className="text-[10px] italic opacity-50">Differentials are entered in CAD/MT. On a USD contract each line adds the CAD differential ÷ the contract's FX rate to the Final Price.</div>
+                    </div>
+                  </div>
+                </section>
+
+                <section className="border border-[#141414] bg-white">
+                  <div className="px-4 py-2 border-b border-[#141414] bg-[#F5F5F3] flex items-baseline gap-3">
+                    <h4 className="text-[11px] font-bold uppercase tracking-widest">Pricing Breakdown</h4>
+                    <span className="text-[10px] opacity-50">The price per MT, built up from these fields</span>
+                  </div>
+                  <div className="p-4 grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold opacity-50">Currency</label>
+                      <select
+                        value={editingContract.currency || ''}
+                        onChange={(e) => setEditingContract({ ...editingContract, currency: e.target.value })}
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
+                      >
+                        <option value="">Select</option>
+                        <option value="CAD">CAD</option>
+                        <option value="USD">USD</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold opacity-50">FX Rate</label>
+                      <DecimalInput
+                        value={editingContract.fxRate}
+                        onValue={(v) => setEditingContract({ ...editingContract, fxRate: v })}
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold opacity-50">Raws (USD/cwt)</label>
+                      {/* Entered and shown in USD/cwt (the #11 quoting unit); stored as USD/MT. */}
+                      <DecimalInput
+                        value={(() => { const v = rawPriceUsdCwt(editingContract.rawPriceUsdMt); return v === null ? undefined : Math.round(v * 10000) / 10000; })()}
+                        onValue={(cwt) => setEditingContract({
+                          ...editingContract,
+                          rawPriceUsdMt: cwt === undefined || cwt <= 0 ? undefined : cwt * MT_TO_CWT,
+                        })}
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold opacity-50">Ocean Freight (USD/MT)</label>
+                      <DecimalInput
+                        value={editingContract.oceanFreightUsdMt}
+                        onValue={(v) => setEditingContract({ ...editingContract, oceanFreightUsdMt: v === undefined || v < 0 ? undefined : v })}
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold opacity-50">Yield Loss Multiplier</label>
+                      <DecimalInput
+                        value={editingContract.yieldLossMultiplier}
+                        onValue={(v) => setEditingContract({ ...editingContract, yieldLossMultiplier: v && v > 0 ? v : undefined })}
+                        placeholder={`${DEFAULT_YIELD_LOSS} (default)`}
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none placeholder:text-gray-400 placeholder:italic"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold opacity-50">Sugar Loss %</label>
+                      <DecimalInput
+                        value={editingContract.sugarLossPct}
+                        onValue={(v) => setEditingContract({ ...editingContract, sugarLossPct: v ? v : undefined })}
+                        placeholder="0"
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none placeholder:text-gray-400"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold opacity-50">Margin (CAD/MT)</label>
+                      <DecimalInput
+                        value={editingContract.margin || undefined}
+                        onValue={(v) => setEditingContract({ ...editingContract, margin: v ?? 0 })}
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold opacity-50">Supply Chain (per MT)</label>
+                      <DecimalInput
+                        value={editingContract.supplyChainCostMt}
+                        onValue={(v) => setEditingContract({ ...editingContract, supplyChainCostMt: v ? v : undefined })}
+                        placeholder="0"
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none placeholder:text-gray-400"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold opacity-50">Delivered Freight</label>
+                      {/* Blank when the contract has no freight (0 is not shown). */}
+                      <DecimalInput
+                        value={editingContract.deliveredFreight || undefined}
+                        onValue={(v) => setEditingContract({ ...editingContract, deliveredFreight: v ? v : undefined })}
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold opacity-50">Export Duty</label>
+                      {/* Blank when no duty was added to the contract (0 is not shown). */}
+                      <DecimalInput
+                        value={editingContract.exportDuty || undefined}
+                        onValue={(v) => setEditingContract({ ...editingContract, exportDuty: v ? v : undefined })}
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold opacity-50">Pallet Charge</label>
+                      <DecimalInput
+                        value={editingContract.palletCharge}
+                        onValue={(v) => setEditingContract({ ...editingContract, palletCharge: v })}
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
+                      />
+                    </div>
+                    <div className="space-y-1 md:col-span-3">
+                      <label className="text-[10px] uppercase font-bold opacity-50">Custom Charges (CAD/MT)</label>
+                      {(() => {
+                        // Each charge: what it's for + its CAD/MT amount, added to the
+                        // price per MT (÷ FX on a USD contract). Rows without an
+                        // amount are dropped on Save.
+                        const list = contractCustomCharges(editingContract);
+                        const setList = (next: CustomCharge[]) => setEditingContract({ ...editingContract, customCharges: next, customChargeCadMt: undefined, customChargeLabel: undefined });
+                        const total = list.reduce((s, x) => s + (Number(x.amountCadMt) || 0), 0);
+                        const fx = Number(editingContract.fxRate) || 0;
+                        const isUsd = (editingContract.currency || '').toUpperCase() === 'USD';
+                        return (
+                          <div className="space-y-1.5">
+                            {list.map((ch, i) => (
+                              <div key={ch.id} className="flex gap-2 items-center">
+                                <input
+                                  type="text"
+                                  value={ch.label}
+                                  onChange={(e) => setList(list.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)))}
+                                  placeholder="What it's for, e.g. BonSucro"
+                                  className="flex-1 bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none placeholder:text-gray-400 placeholder:italic"
+                                />
+                                <div className="relative w-44">
+                                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[10px] font-bold opacity-50 pointer-events-none">CAD $</span>
+                                  <DecimalInput
+                                    value={ch.amountCadMt || undefined}
+                                    onValue={(v) => setList(list.map((x, j) => (j === i ? { ...x, amountCadMt: v ?? 0 } : x)))}
+                                    placeholder="0.00"
+                                    className="w-full bg-[#F5F5F5] border border-[#141414] p-3 pl-14 text-sm text-right focus:bg-white transition-colors outline-none placeholder:text-gray-400"
+                                  />
+                                </div>
+                                <span className="text-[10px] opacity-50 w-6">/MT</span>
+                                <button type="button" onClick={() => setList(list.filter((_, j) => j !== i))} className="p-3 border border-[#141414] hover:bg-red-500 hover:text-white" title="Remove this charge">
                                   <X size={12} />
                                 </button>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                              </div>
+                            ))}
+                            <div className="flex items-center justify-between gap-3 flex-wrap">
+                              <button
+                                type="button"
+                                onClick={() => setList([...list, { id: `CC-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, label: '', amountCadMt: 0 }])}
+                                className="px-3 py-1.5 border border-[#141414] text-[10px] font-bold uppercase hover:bg-[#F5F5F5] flex items-center gap-1"
+                              >
+                                <Plus size={10} /> Add charge
+                              </button>
+                              {list.length > 0
+                                ? <span className="text-[10px] opacity-60">Total CAD ${fmtN(total, 2)}/MT{isUsd ? (fx > 0 ? ` = USD $${fmtN(total / fx, 2)}/MT at FX ${fmtN(fx, 4)}` : ' — enter the FX Rate to convert it to USD') : ''}, added to the price per MT.</span>
+                                : <span className="text-[10px] opacity-50">None. Add one for e.g. a BonSucro charge — it's added to the price per MT.</span>}
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </div>
-                  )}
-                  <div className="text-[10px] italic opacity-50">Differentials are entered in CAD/MT. On a USD contract each line adds the CAD differential ÷ the contract's FX rate to the Final Price.</div>
-                </div>
+                    <div className="md:col-span-3 grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-[#141414]/10">
+                      {(() => {
+                        // Calculated from this menu's pricing fields only (no live
+                        // market data). Incomplete build-up → the stored price is kept.
+                        const pc = calcContractPrice(editingContract);
+                        const cur = editingContract.currency || '';
+                        const money = (v?: number) => (v === undefined ? '—' : `${cur ? cur + ' ' : ''}$${v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+                        const changed = pc.complete && Math.abs((pc.final ?? 0) - (editingContract.finalPrice || 0)) >= 0.005;
+                        // Incomplete build-up: the stored price, moved by a changed custom charge.
+                        const storedNow = pc.complete ? null : storedPriceWithCharge(editingContract, contracts.find(c => c.id === editingContract.id));
+                        const storedMoved = storedNow !== null && Math.abs(storedNow - (editingContract.finalPrice || 0)) >= 0.005;
+                        return (
+                          <>
+                            <div className="space-y-1">
+                              <label className="text-[10px] uppercase font-bold opacity-50">Final Price (per MT) <span className="text-[8px] opacity-60">calculated</span></label>
+                              <div className={`w-full border p-3 text-sm font-mono font-bold ${pc.complete ? 'bg-emerald-50 border-emerald-700' : 'bg-gray-100 border-[#141414]/30 text-gray-600'}`}
+                                title="Bulk Base + Delivered Freight + Export Duty + Pallet Charge + Custom Charge, × 1.02 on 2% / Net 15">
+                                {pc.complete ? money(pc.final) : money((storedNow ?? editingContract.finalPrice) || undefined)}
+                              </div>
+                              {pc.complete && changed && (
+                                <div className="text-[10px] text-emerald-800">Was {money(editingContract.finalPrice || undefined)} — saves as {money(pc.final)}.</div>
+                              )}
+                              {!pc.complete && (
+                                <div className="text-[10px] text-amber-700">Not calculated — fill in {pc.missing.join(', ')}. The stored price is kept{storedMoved ? <>, plus the custom charge change: was {money(editingContract.finalPrice || undefined)}, saves as {money(storedNow!)}</> : null}{storedNow === null ? <> — enter the FX Rate to convert the custom charge (CAD) to USD</> : null}.</div>
+                              )}
+                            </div>
+                            <div className="space-y-1">
+                              <label className="text-[10px] uppercase font-bold opacity-50">Bulk Base Price (per MT) <span className="text-[8px] opacity-60">calculated</span></label>
+                              <div className={`w-full border p-3 text-sm font-mono font-bold ${pc.complete ? 'bg-emerald-50 border-emerald-700' : 'bg-gray-100 border-[#141414]/30 text-gray-600'}`}
+                                title="((Raws + Ocean Freight) × Yield × FX + Margin) × (1 + Sugar Loss %) + Supply Chain">
+                                {pc.complete ? money(pc.bulkBase) : money(editingContract.bulkBasePrice)}
+                              </div>
+                              <div className="text-[10px] opacity-50">Before delivered freight, duty, pallets and payment terms.</div>
+                            </div>
+                          </>
+                        );
+                      })()}
+                    </div>
+                  </div>
+                </section>
+
+                <section className="border border-[#141414] bg-white">
+                  <div className="px-4 py-2 border-b border-[#141414] bg-[#F5F5F3] flex items-baseline gap-3">
+                    <h4 className="text-[11px] font-bold uppercase tracking-widest">Notes</h4>
+                    <span className="text-[10px] opacity-50">Free text — every save also logs what changed here</span>
+                  </div>
+                  <div className="p-4">
+                    <div className="space-y-1">
+                      <textarea
+                        value={editingContract.notes || ''}
+                        onChange={(e) => setEditingContract({ ...editingContract, notes: e.target.value || undefined })}
+                        rows={2}
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none resize-y"
+                      />
+                    </div>
+                  </div>
+                </section>
 
                 <div className="flex gap-4 pt-4">
                   <button
@@ -28271,9 +28343,13 @@ export default function App() {
                       // A month-only End Date ("Dec 2027") is stored as that month's last day.
                       // Prices come from the pricing fields (no live market data).
                       // An incomplete build-up keeps the stored prices.
-                      const pc = calcContractPrice(editingContract);
+                      // Custom charges: rows without an amount are dropped, descriptions trimmed.
+                      const ecClean: Contract = Array.isArray(editingContract.customCharges)
+                        ? { ...editingContract, customCharges: editingContract.customCharges.filter(x => Number(x.amountCadMt)).map(x => ({ ...x, label: (x.label || '').trim() })) }
+                        : editingContract;
+                      const pc = calcContractPrice(ecClean);
                       // Incomplete build-up: the stored price, moved by a changed custom charge.
-                      const storedNow = pc.complete ? null : storedPriceWithCharge(editingContract, before);
+                      const storedNow = pc.complete ? null : storedPriceWithCharge(ecClean, before);
                       if (!pc.complete && storedNow === null) {
                         setErrorBox('Enter this contract\'s FX Rate first. The custom charge is in CAD, and a USD contract needs its FX rate to convert it.');
                         return;
@@ -28287,7 +28363,7 @@ export default function App() {
                           })
                         : undefined;
                       const priced: Contract = {
-                        ...editingContract,
+                        ...ecClean,
                         ...(pc.complete ? { finalPrice: pc.final!, bulkBasePrice: pc.bulkBase! } : { finalPrice: effFinal }),
                         ...(repriced ? { contractLines: repriced } : {}),
                       };
@@ -28834,8 +28910,11 @@ export default function App() {
                       <tr className="bg-[#F9F9F9]">
                         <td className="px-4 py-2 opacity-70">Margin (CAD/MT)</td>
                         <td className="px-4 py-2 text-right font-bold">{selectedContractDetail.margin ? `$${fmtN(selectedContractDetail.margin, 2)}` : '—'}</td>
-                        <td className="px-4 py-2 opacity-70">{selectedContractDetail.customChargeLabel ? `${selectedContractDetail.customChargeLabel} (CAD/MT)` : 'Custom Charge (CAD/MT)'}</td>
-                        <td className="px-4 py-2 text-right font-bold">{selectedContractDetail.customChargeCadMt ? `$${fmtN(selectedContractDetail.customChargeCadMt, 2)}` : '—'}</td>
+                        <td className="px-4 py-2 opacity-70">Custom Charges (CAD/MT)</td>
+                        <td className="px-4 py-2 text-right font-bold">{(() => {
+                          const list = contractCustomCharges(selectedContractDetail).filter(x => Number(x.amountCadMt));
+                          return list.length ? list.map(x => <div key={x.id}>{x.label || 'Charge'} ${fmtN(x.amountCadMt, 2)}</div>) : '—';
+                        })()}</td>
                       </tr>
                       {/* Product differentials folded into the breakdown: each
                           contract line adjusts the base Final Price by its own
@@ -32093,7 +32172,7 @@ export default function App() {
                               ['Delivered Freight', money(c.deliveredFreight)],
                               ['Export Duty', money(c.exportDuty)],
                               ['Pallet Charge', money(c.palletCharge)],
-                              ...(c.customChargeCadMt ? [[`${c.customChargeLabel || 'Custom Charge'} (CAD)`, money(c.customChargeCadMt)] as [string, string]] : []),
+                              ...contractCustomCharges(c).filter(x => Number(x.amountCadMt)).map(x => [`${x.label || 'Custom Charge'} (CAD)`, money(x.amountCadMt)] as [string, string]),
                               ['Base Price', `${cur} $${fmtN(pr.base, 2)}/MT`],
                               [pr.source === 'contract' ? 'Contract Differential' : 'Default Differential', `${pr.differential >= 0 ? '+' : '−'}$${fmtN(Math.abs(pr.differential), 2)}/MT`],
                               ['Price for this Product', `${cur} $${fmtN(pr.price, 2)}/MT`],

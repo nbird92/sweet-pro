@@ -345,6 +345,14 @@ export interface TollingFee {
 
 export const INITIAL_TOLLING_FEES: TollingFee[] = [];
 
+/** One custom charge on a contract (CAD/MT, added to the price per MT). */
+export interface CustomCharge {
+  id: string;
+  /** What it's for, e.g. "BonSucro". */
+  label: string;
+  amountCadMt: number;
+}
+
 export interface Contract {
   id: string;
   contractNumber: string;
@@ -377,10 +385,13 @@ export interface Contract {
   palletCharge?: number;
   paymentTerms?: string; // Payment terms (e.g. "Net 30", "2% / Net 15")
   palletType?: 'CHEP' | 'One Way' | '';
-  /** A custom charge added to the price per MT, always entered in CAD/MT
-   *  (e.g. a BonSucro charge) — ÷ FX on a USD contract. */
+  /** Custom charges added to the price per MT, each entered in CAD/MT with
+   *  what it's for (e.g. BonSucro) — ÷ FX on a USD contract. Read through
+   *  contractCustomCharges (it also reads the single charge below). */
+  customCharges?: CustomCharge[];
+  /** @deprecated the single custom charge saved before customCharges. */
   customChargeCadMt?: number;
-  /** What the custom charge is for ("BonSucro"); shown with the charge. */
+  /** @deprecated its description. */
   customChargeLabel?: string;
   margin?: number; // Margin in CAD/MT
   /** Delivered contract (the Customer Quote's Delivered toggle). Unset on older

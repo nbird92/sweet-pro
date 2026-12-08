@@ -12,7 +12,29 @@
 // contract currency (as the quote saves them); the custom charge (e.g.
 // BonSucro) is always CAD/MT.
 
-import type { Contract } from '../types';
+import type { Contract, CustomCharge } from '../types';
+
+/** A contract's custom charges: its list, else the single charge saved before
+ *  lists existed (customChargeCadMt / customChargeLabel). */
+export function contractCustomCharges(c: Partial<Contract>): CustomCharge[] {
+  if (Array.isArray(c.customCharges)) return c.customCharges;
+  const amt = Number(c.customChargeCadMt) || 0;
+  const label = (c.customChargeLabel || '').trim();
+  return amt || label ? [{ id: 'CC-legacy', label, amountCadMt: amt }] : [];
+}
+
+/** Every custom charge added up (CAD/MT). */
+export function customChargesTotalCad(c: Partial<Contract>): number {
+  return contractCustomCharges(c).reduce((s, x) => s + (Number(x.amountCadMt) || 0), 0);
+}
+
+/** "BonSucro $5.00, Other $2.00" ('' when none). */
+export function customChargesText(c: Partial<Contract>): string {
+  return contractCustomCharges(c)
+    .filter(x => Number(x.amountCadMt) || (x.label || '').trim())
+    .map(x => `${(x.label || '').trim() || 'Charge'} $${(Number(x.amountCadMt) || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`)
+    .join(', ');
+}
 
 export const DEFAULT_YIELD_LOSS = 1.08; // the Customer Quote's default
 
@@ -49,15 +71,15 @@ export function calcContractPrice(c: Partial<Contract>): ContractPriceCalc {
   const refinedCad = ((c.rawPriceUsdMt as number) + (c.oceanFreightUsdMt as number)) * yieldUsed * fx + (c.margin as number);
   const bulkBaseCad = refinedCad * (1 + (c.sugarLossPct || 0) / 100) + toCad(c.supplyChainCostMt);
   let finalCad = bulkBaseCad + toCad(c.deliveredFreight) + toCad(c.exportDuty) + toCad(c.palletCharge)
-    + (Number(c.customChargeCadMt) || 0);
+    + customChargesTotalCad(c);
   if ((c.paymentTerms || '').trim() === '2% / Net 15') finalCad *= 1.02;
   return { complete: true, missing: [], bulkBase: r2(fromCad(bulkBaseCad)), final: r2(fromCad(finalCad)), yieldUsed };
 }
 
-/** The custom charge (CAD/MT) in the contract's currency: CAD as entered,
- *  ÷ FX on a USD contract. null when a USD contract has no FX rate. */
+/** The custom charges' total (CAD/MT) in the contract's currency: CAD as
+ *  entered, ÷ FX on a USD contract. null when a USD contract has no FX rate. */
 export function customChargeInCurrency(c: Partial<Contract>): number | null {
-  const cad = Number(c.customChargeCadMt) || 0;
+  const cad = customChargesTotalCad(c);
   if (!cad) return 0;
   if ((c.currency || '').toUpperCase() !== 'USD') return cad;
   const fx = Number(c.fxRate) || 0;
@@ -73,7 +95,7 @@ export function storedPriceWithCharge(edited: Partial<Contract>, before?: Partia
   const now = customChargeInCurrency(edited);
   const was = before ? customChargeInCurrency(before) : 0;
   if (now === null || was === null) {
-    return (Number(edited.customChargeCadMt) || 0) === (Number(before?.customChargeCadMt) || 0) ? stored : null;
+    return Math.abs(customChargesTotalCad(edited) - (before ? customChargesTotalCad(before) : 0)) < 1e-9 ? stored : null;
   }
   if (Math.abs(now - was) < 1e-9) return stored;
   const uplift = (edited.paymentTerms || '').trim() === '2% / Net 15' ? 1.02 : 1;

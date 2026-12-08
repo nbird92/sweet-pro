@@ -6,6 +6,7 @@
 
 import type { Contract, ContractLine } from '../types';
 import { isTempContractNumber } from './contractMatch';
+import { customChargesText } from './contractPriceCalc';
 
 type Kind = 'text' | 'mt' | 'money' | 'fx' | 'usdmt' | 'bool';
 const FIELDS: Array<[keyof Contract, string, Kind]> = [
@@ -30,8 +31,6 @@ const FIELDS: Array<[keyof Contract, string, Kind]> = [
   ['deliveredFreight', 'Delivered Freight (/MT)', 'money'],
   ['exportDuty', 'Export Duty (/MT)', 'money'],
   ['palletCharge', 'Pallet Charge (/MT)', 'money'],
-  ['customChargeLabel', 'Custom Charge', 'text'],
-  ['customChargeCadMt', 'Custom Charge (CAD/MT)', 'money'],
   ['palletType', 'Pallet Type', 'text'],
   ['origin', 'Origin', 'text'],
   ['destination', 'Destination', 'text'],
@@ -77,6 +76,9 @@ export function contractChanges(before: Contract, after: Contract, customerName?
     if (key === 'contractNumber' && isTempContractNumber(String(a || ''))) txt += ' (ITAS number assigned)';
     out.push(txt);
   }
+  // Custom charges (CAD/MT)
+  const chA = customChargesText(before), chB = customChargesText(after);
+  if (chA !== chB) out.push(`Custom charges (CAD/MT): ${chA || '(none)'} → ${chB || '(none)'}`);
   // Authorized customers
   const ac = new Set(before.allowedCustomerIds || []), bc = new Set(after.allowedCustomerIds || []);
   const added = [...bc].filter(x => !ac.has(x)), removed = [...ac].filter(x => !bc.has(x));
