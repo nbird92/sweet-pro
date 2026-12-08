@@ -4,6 +4,7 @@
 // Create Contract, Edit Contract, and the Merge / Transfer / Increase tools).
 
 import type { Agreement, Contract, Customer, CustomerGroup } from '../types';
+import { itasNamesOf } from './customerItas';
 
 const mt = (v: number) => v.toLocaleString(undefined, { maximumFractionDigits: 2 });
 
@@ -109,10 +110,84 @@ export function agreementPartyName(a: Pick<Agreement, 'customerGroupId' | 'custo
   return (gid && groups.find(g => g.id === gid)?.name) || a.customerGroupName || a.customerName || '';
 }
 
+/** The customer whose address and contact details the agreement uses: its
+ *  Main Customer, else (an older agreement) the one customer it was saved with,
+ *  else its group's only customer. */
+export function agreementMainCustomer(a: Agreement, customers: Customer[]): Customer | undefined {
+  const main = a.mainCustomerId ? customers.find(c => c.id === a.mainCustomerId) : undefined;
+  if (main) return main;
+  const legacy = agreementLegacyCustomer(a, customers);
+  if (legacy) return legacy;
+  const members = agreementCustomers(a, customers);
+  return members.length === 1 ? members[0] : undefined;
+}
+
 /** The customers an agreement covers: every customer in its customer group
  *  (plus, on an older agreement, the one customer it was saved with). */
 export function agreementCustomers(a: Agreement, customers: Customer[]): Customer[] {
   return customers.filter(c => agreementIsForCustomer(a, c, undefined, customers));
+}
+
+/** The date a contract is placed in an agreement's period by: its start, else
+ *  its contract date, else its end. */
+const contractPeriodDate = (c: Pick<Contract, 'startDate' | 'contractDate' | 'endDate'>) =>
+  (c.startDate || c.contractDate || c.endDate || '').slice(0, 10);
+
+/** Picks, for a contract with no agreement of its own, the agreement it joins
+ *  automatically — see withAutoAgreements. Built once per agreements/customers. */
+function autoAgreementPicker(agreements: Agreement[], customers: Customer[]): (c: Contract) => Agreement | undefined {
+  const byId = new Map<string, Customer>();
+  const byNum = new Map<string, Customer>();
+  const byName = new Map<string, Customer>();
+  for (const cu of customers) {
+    byId.set(cu.id, cu);
+    if (cu.customerNumber) byNum.set(normName(cu.customerNumber), cu);
+    for (const n of [cu.name, ...itasNamesOf(cu)]) { const k = normName(n); if (k && !byName.has(k)) byName.set(k, cu); }
+  }
+  const info = agreements.map(a => ({ a, gid: agreementGroupId(a, customers), s: (a.startDate || '').slice(0, 10), e: (a.endDate || '').slice(0, 10) }));
+  return (c: Contract) => {
+    if (!info.length) return undefined;
+    const cust = byId.get(c.customerNumber || '') || byNum.get(normName(c.customerNumber)) || byName.get(normName(c.customerName));
+    const name = normName(c.customerName);
+    const d = contractPeriodDate(c);
+    const fits = info.filter(({ a, gid, s, e }) => {
+      const covers = (!!gid && cust?.customerGroupId === gid)
+        || (!!cust && !!a.customerId && a.customerId === cust.id)
+        || (!a.customerGroupId && !!name && !!a.customerName && normName(a.customerName) === name);
+      return covers && (!d || ((!s || d >= s) && (!e || d <= e)));
+    });
+    // Active agreements first, then dated ones, then the latest start.
+    fits.sort((x, y) => (x.a.active === false ? 1 : 0) - (y.a.active === false ? 1 : 0)
+      || ((y.s || y.e) ? 1 : 0) - ((x.s || x.e) ? 1 : 0)
+      || y.s.localeCompare(x.s)
+      || (x.a.agreementNumber || '').localeCompare(y.a.agreementNumber || '', undefined, { numeric: true }));
+    return fits[0]?.a;
+  };
+}
+
+/** Contracts as the agreements count them. A contract with an agreement number
+ *  stays on that agreement. An ACTIVE contract without one joins automatically
+ *  the agreement of its customer's customer group whose period (Start–End; a
+ *  blank date leaves that end open) holds the contract's start date —
+ *  preferring an active agreement, then a dated one, then the latest start.
+ *  Those come back with that agreementId / agreementNumber and
+ *  `agreementAuto: true`. VIEW-ONLY: read volumes and lists from these, never
+ *  save them (they'd write the agreement onto the contract). */
+export function withAutoAgreements(contracts: Contract[], agreements: Agreement[], customers: Customer[]): Contract[] {
+  if (!agreements.length) return contracts;
+  const pick = autoAgreementPicker(agreements, customers);
+  return contracts.map(c => {
+    if (c.agreementId || c.active === false) return c;
+    const a = pick(c);
+    return a ? { ...c, agreementId: a.id, agreementNumber: a.agreementNumber, agreementAuto: true } : c;
+  });
+}
+
+/** The agreement a contract would join automatically if it had no agreement
+ *  number of its own (undefined when none fits, or the contract is inactive). */
+export function autoAgreementFor(c: Contract, agreements: Agreement[], customers: Customer[]): Agreement | undefined {
+  if (c.active === false) return undefined;
+  return autoAgreementPicker(agreements, customers)({ ...c, agreementId: undefined });
 }
 
 /** Does the agreement cover this customer? Yes when the customer is in the

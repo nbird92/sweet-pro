@@ -21,6 +21,8 @@ interface Props {
   customerGroups: CustomerGroup[];
   /** Every customer — finds an older agreement's customer group. */
   customers?: Customer[];
+  /** Contracts as agreements count them (withAutoAgreements) — the Agreements tab. */
+  agreementContracts?: Contract[];
   contractStats: Map<string, { taken: number; onOrder: number; outstanding: number }>;
   toShortform: (name: string | undefined) => string;
   /** The invoice table's line resolver — sales name products exactly as that table does. */
@@ -63,7 +65,7 @@ const Stat = ({ label, value, sub }: { label: string; value: string; sub?: strin
   </div>
 );
 
-export default function CustomerSummaryModal({ customer, contracts, invoices, orders, customerForecasts, fiscalYears, people, customerGroups, customers = [], contractStats, toShortform, lineItemToShortform, onEdit, onOpenContract, agreements = [], onOpenAgreement, onNewAgreement, onDeleteQuote, onBookContract, onClose }: Props) {
+export default function CustomerSummaryModal({ customer, contracts, invoices, orders, customerForecasts, fiscalYears, people, customerGroups, customers = [], agreementContracts, contractStats, toShortform, lineItemToShortform, onEdit, onOpenContract, agreements = [], onOpenAgreement, onNewAgreement, onDeleteQuote, onBookContract, onClose }: Props) {
   const [tab, setTab] = useState<Tab>('details');
   const [openQuoteId, setOpenQuoteId] = useState<string | null>(null);
   const names = useMemo(() => new Set([norm(customer.name), ...itasNamesOf(customer).map(norm)].filter(Boolean)), [customer]);
@@ -156,16 +158,17 @@ export default function CustomerSummaryModal({ customer, contracts, invoices, or
 
   // ── Agreements tab ── this customer's agreements and the contracts under each.
   const custAgreements = useMemo(() => {
-    const mergedAway = mergedAwayContractNumbers(contracts);
+    const agrContracts = agreementContracts || contracts;
+    const mergedAway = mergedAwayContractNumbers(agrContracts);
     return agreements
       .filter(a => agreementIsForCustomer(a, customer, undefined, customers))
       .sort((a, b) => (a.active === false ? 1 : 0) - (b.active === false ? 1 : 0) || (b.startDate || '').localeCompare(a.startDate || ''))
       .map(a => {
-        const contracted = agreementContractedVolume(a.id, contracts, mergedAway);
+        const contracted = agreementContractedVolume(a.id, agrContracts, mergedAway);
         const cap = agreementCap(a);
-        return { a, contracted, remaining: (a.originalVolume || 0) - contracted, left: cap > 0 ? cap - contracted : null, booked: contractsUnderAgreement(a.id, contracts) };
+        return { a, contracted, remaining: (a.originalVolume || 0) - contracted, left: cap > 0 ? cap - contracted : null, booked: contractsUnderAgreement(a.id, agrContracts) };
       });
-  }, [agreements, contracts, customer, customers]);
+  }, [agreements, contracts, agreementContracts, customer, customers]);
   const agreementSummary = useMemo(() => {
     const active = custAgreements.filter(x => x.a.active !== false);
     const sum = (f: (x: typeof active[number]) => number) => active.reduce((s, x) => s + f(x), 0);
@@ -354,9 +357,9 @@ export default function CustomerSummaryModal({ customer, contracts, invoices, or
                             {booked.length ? (
                               <div className="flex flex-wrap gap-1">
                                 {booked.map(c => (
-                                  <button key={c.id} onClick={(e) => { e.stopPropagation(); onOpenContract(c); }}
+                                  <button key={c.id} onClick={(e) => { e.stopPropagation(); onOpenContract(contracts.find(x => x.id === c.id) || c); }}
                                     className={`font-mono text-[10px] px-1.5 py-0.5 border border-[#141414]/30 hover:bg-[#141414] hover:text-[#E4E3E0] ${c.active === false ? 'opacity-50' : ''}`}
-                                    title={`${c.contractNumber}: ${fmtN(c.contractVolume || 0, 2)} MT${c.active === false ? ' (inactive)' : ''} — open contract`}>
+                                    title={`${c.contractNumber}: ${fmtN(c.contractVolume || 0, 2)} MT${c.active === false ? ' (inactive)' : ''}${c.agreementAuto ? ' — included automatically (customer group)' : ''} — open contract`}>
                                     {c.contractNumber || '—'}
                                   </button>
                                 ))}

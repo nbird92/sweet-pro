@@ -124,7 +124,7 @@ import PageBanner from './components/PageBanner';
 import PageShell, { BannerButton, ToolbarSelect, ToolbarToggle, PageToolbar } from './components/PageShell';
 import LocationCard from './components/LocationCard';
 import { withChangeNote, noteStamp, prependNote } from './utils/contractNotes';
-import { agreementCap, agreementCapViolations, agreementContractedVolume, agreementCreatedDate, agreementCustomers, agreementGroupId, agreementIsForCustomer, agreementPartyName, agreementMergeCarrier, agreementYieldLoss, contractsUnderAgreement, DEFAULT_AGREEMENT_YIELD_LOSS, mergedAwayContractNumbers, nextAgreementNumber, normalizePaymentTerms, PAYMENT_TERMS_OPTIONS, periodInsideAgreement } from './utils/agreements';
+import { agreementCap, agreementCapViolations, agreementContractedVolume, agreementCreatedDate, agreementCustomers, agreementGroupId, agreementMainCustomer, autoAgreementFor, withAutoAgreements, agreementIsForCustomer, agreementPartyName, agreementMergeCarrier, agreementYieldLoss, contractsUnderAgreement, DEFAULT_AGREEMENT_YIELD_LOSS, mergedAwayContractNumbers, nextAgreementNumber, normalizePaymentTerms, PAYMENT_TERMS_OPTIONS, periodInsideAgreement } from './utils/agreements';
 import SavedQuoteBreakdown from './components/SavedQuoteBreakdown';
 import ContractToolsModal, { type ContractToolMode } from './components/ContractToolsModal';
 import { ColumnsMenu, makeColumnLayout } from './components/ColumnsMenu';
@@ -7863,10 +7863,10 @@ export default function App() {
   const handleGenerateAgreementDoc = (a: Agreement) => {
     try {
       const up = (v?: string) => (v || '').trim().toUpperCase();
-      // An older agreement's own customer; a customer-group agreement: the group's
-      // only customer, else its first with a corporate name, else its first.
+      // The agreement's Main Customer (an older agreement: its one customer); with
+      // none picked, the group's first customer with a corporate name, else its first.
       const groupMembers = agreementCustomers(a, customersSorted);
-      const customer = (a.customerId && customers.find(x => x.id === a.customerId))
+      const customer = agreementMainCustomer(a, customers)
         || (a.customerName ? customers.find(x => up(x.name) === up(a.customerName)) : undefined)
         || groupMembers.find(x => (x.corporateName || '').trim()) || groupMembers[0];
       const partyName = agreementPartyName(a, customerGroups, customers);
@@ -14072,6 +14072,10 @@ export default function App() {
     if (agreements.some(a => a.id !== draft.id && (a.agreementNumber || '').trim().toLowerCase() === num.toLowerCase())) return `Agreement number ${num} is already used by another agreement.`;
     const gid = agreementGroupId(draft, customers);
     if (!gid && !draft.customerId && !(draft.customerName || '').trim()) return 'Select the customer group.';
+    if (draft.mainCustomerId) {
+      const main = customers.find(c => c.id === draft.mainCustomerId);
+      if (main && gid && main.customerGroupId !== gid) return `The Main Customer (${main.name}) isn't in this agreement's customer group. Pick one of the group's customers.`;
+    }
     if (!(draft.originalVolume > 0)) return 'Enter the Original Volume (MT).';
     const min = Number(draft.minVolume) || 0, max = Number(draft.maxVolume) || 0;
     if (min > 0 && min > draft.originalVolume) return 'Minimum Volume can\'t be more than the Original Volume.';
@@ -14093,7 +14097,8 @@ export default function App() {
         return `${outside.length} contract${outside.length === 1 ? ' is' : 's are'} booked under this agreement for ${who}, who ${outside.length === 1 ? "isn't" : "aren't"} in ${grp}. Add them to ${grp} or pick their group.`;
       }
     }
-    const contracted = agreementContractedVolume(draft.id, contracts);
+    const agrsWithDraft = agreements.some(a => a.id === draft.id) ? agreements.map(a => a.id === draft.id ? draft : a) : [...agreements, draft];
+    const contracted = agreementContractedVolume(draft.id, withAutoAgreements(contracts, agrsWithDraft, customers));
     const cap = agreementCap(draft);
     if (cap > 0 && contracted > cap + 1e-6) {
       return `Contracts booked under this agreement already total ${fmtN(contracted, 2)} MT, so its ${max > 0 ? 'Maximum' : 'Original'} Volume can't be less than that.`;
@@ -14115,7 +14120,9 @@ export default function App() {
       ...draft,
       agreementNumber: num,
       ...(gid
-        ? { customerGroupId: gid, customerGroupName: grp?.name || draft.customerGroupName || '', customerId: '', customerName: '' }
+        ? { customerGroupId: gid, customerGroupName: grp?.name || draft.customerGroupName || '', customerId: '', customerName: '',
+            // An older agreement's one customer becomes its Main Customer.
+            mainCustomerId: draft.mainCustomerId || (draft.customerId && customers.some(c => c.id === draft.customerId) ? draft.customerId : undefined) }
         : { customerName: cust?.name || draft.customerName }),
       yieldLoss: agreementYieldLoss(draft),
       origin: (draft.origin || '').trim() || undefined,
@@ -14164,10 +14171,16 @@ export default function App() {
     setSuccessBox(`Agreement ${a.agreementNumber} ${toggled.active ? 'reactivated' : 'inactivated'}.${toggled.active ? '' : ' It can no longer be picked on the Customer Quote; contracts booked under it keep it.'}`);
   };
 
+  /** Contracts as the agreements count them: their own agreement, else the one
+   *  their customer group's agreement takes automatically (withAutoAgreements).
+   *  Read-only — never save these objects. */
+  const agreementContracts = useMemo(() => withAutoAgreements(contracts, agreements, customers), [contracts, agreements, customers]);
+
   /** Why a change to the contracts would book an agreement past its cap
-   *  (null = it wouldn't). Every path that adds or changes contract volume. */
+   *  (null = it wouldn't). Every path that adds or changes contract volume —
+   *  contracts joining an agreement automatically count too. */
   const agreementCapBlocker = (before: Contract[], after: Contract[]): string | null => {
-    const v = agreementCapViolations(agreements, before, after);
+    const v = agreementCapViolations(agreements, withAutoAgreements(before, agreements, customers), withAutoAgreements(after, agreements, customers));
     return v.length ? `${v.join('\n\n')}\n\nContracts can't be booked over an agreement's volume. Lower the volume, or raise the agreement's Maximum Volume on the Agreements page.` : null;
   };
 
@@ -20123,7 +20136,7 @@ export default function App() {
       // sortable headers, expandable rows, edit + inactivate actions.
       const AGREEMENT_COLS_KEY = 'agreements-table';
       const AGREEMENT_COLUMNS: Array<[string, string]> = [
-        ['customerName', 'Customer Group'], ['startDate', 'Start Date'], ['endDate', 'End Date'],
+        ['customerName', 'Customer Group'], ['mainCustomer', 'Main Customer'], ['startDate', 'Start Date'], ['endDate', 'End Date'],
         ['origin', 'Origin'], ['shippingTerms', 'Shipping Terms'], ['paymentTerms', 'Payment Terms'],
         ['marginCadMt', 'Margin (CAD/MT)'], ['oceanFreightUsdMt', 'Ocean Freight (USD/MT)'],
         ['originalVolume', 'Original Volume (MT)'], ['volumeContracted', 'Volume Contracted (MT)'],
@@ -20133,14 +20146,15 @@ export default function App() {
       const showAgrCol = (key: string) => !agrHiddenCols.has(key);
       // Agreement No. and Actions are always shown.
       const agrVisibleColCount = 2 + AGREEMENT_COLUMNS.filter(([k]) => showAgrCol(k)).length;
-      const mergedAway = mergedAwayContractNumbers(contracts);
+      const mergedAway = mergedAwayContractNumbers(agreementContracts);
       const agrStats = new Map<string, { contracted: number; remaining: number; count: number }>(agreements.map(a => {
-        const contracted = agreementContractedVolume(a.id, contracts, mergedAway);
-        return [a.id, { contracted, remaining: (a.originalVolume || 0) - contracted, count: contractsUnderAgreement(a.id, contracts).length }];
+        const contracted = agreementContractedVolume(a.id, agreementContracts, mergedAway);
+        return [a.id, { contracted, remaining: (a.originalVolume || 0) - contracted, count: contractsUnderAgreement(a.id, agreementContracts).length }];
       }));
       // Who each agreement is with (its customer group, or an older agreement's
       // customer's group) — shown and sorted on.
       const agrParty = new Map<string, string>(agreements.map(a => [a.id, agreementPartyName(a, customerGroups, customers)]));
+      const agrMain = new Map<string, string>(agreements.map(a => [a.id, agreementMainCustomer(a, customers)?.name || '']));
       const activeOnlyAgreements = showInactiveAgreements ? agreements : agreements.filter(a => a.active !== false);
       const searchedAgreements = getSortedAndFilteredData<Agreement>(activeOnlyAgreements, ['agreementNumber', 'customerGroupName', 'customerName', 'notes']);
       // Sort on the value each column displays; blanks always last.
@@ -20155,6 +20169,7 @@ export default function App() {
           }
           case 'active': return a.active === false ? 0 : 1;
           case 'customerName': return (agrParty.get(a.id) || '').trim() || null;
+          case 'mainCustomer': return (agrMain.get(a.id) || '').trim() || null;
           default: {
             const v = (a as any)[key];
             return v === undefined || v === null || String(v).trim() === '' ? null : String(v).trim();
@@ -20184,6 +20199,7 @@ export default function App() {
         columns: [
           { header: 'Agreement No.', key: 'agreementNumber' },
           { header: 'Customer Group', key: 'customerGroupX' },
+          { header: 'Main Customer', key: 'mainCustomerX' },
           { header: 'Start Date', key: 'startDate' },
           { header: 'End Date', key: 'endDate' },
           { header: 'Origin', key: 'origin' },
@@ -20202,7 +20218,7 @@ export default function App() {
         ],
         rows: filteredAgreements.map(a => {
           const st = agrStats.get(a.id);
-          return { ...a, yieldLossX: agreementYieldLoss(a), minVolumeX: a.minVolume ?? '', maxVolumeX: a.maxVolume ?? '', volumeContracted: st?.contracted ?? 0, volumeRemaining: st?.remaining ?? 0, productsX: productsText(a), statusX: a.active === false ? 'Inactive' : 'Active', customerGroupX: agrParty.get(a.id) || '' };
+          return { ...a, yieldLossX: agreementYieldLoss(a), minVolumeX: a.minVolume ?? '', maxVolumeX: a.maxVolume ?? '', volumeContracted: st?.contracted ?? 0, volumeRemaining: st?.remaining ?? 0, productsX: productsText(a), statusX: a.active === false ? 'Inactive' : 'Active', customerGroupX: agrParty.get(a.id) || '', mainCustomerX: agrMain.get(a.id) || '' };
         }) as any[],
       }];
       return (
@@ -20275,6 +20291,7 @@ export default function App() {
                 <tr className="bg-[#141414] text-[#E4E3E0] text-[10px] uppercase tracking-widest">
                   <SortableHeader label="Agreement No." sortKey="agreementNumber" currentSort={sortConfig} onSort={handleSort} className="min-w-[160px]" />
                   {showAgrCol('customerName') && <SortableHeader label="Customer Group" sortKey="customerName" currentSort={sortConfig} onSort={handleSort} />}
+                  {showAgrCol('mainCustomer') && <SortableHeader label="Main Customer" sortKey="mainCustomer" currentSort={sortConfig} onSort={handleSort} />}
                   {showAgrCol('startDate') && <SortableHeader label="Start Date" sortKey="startDate" currentSort={sortConfig} onSort={handleSort} />}
                   {showAgrCol('endDate') && <SortableHeader label="End Date" sortKey="endDate" currentSort={sortConfig} onSort={handleSort} />}
                   {showAgrCol('origin') && <SortableHeader label="Origin" sortKey="origin" currentSort={sortConfig} onSort={handleSort} />}
@@ -20305,6 +20322,7 @@ export default function App() {
                     <tr style={{ contentVisibility: 'auto', containIntrinsicSize: '0 48px' } as React.CSSProperties} className={`hover:bg-[#F9F9F9] transition-colors group cursor-pointer ${a.active === false ? 'opacity-50' : ''}`} onClick={() => setEditingAgreement(a)}>
                       <td className="p-3 text-xs font-bold border-r border-[#141414]/10 min-w-[160px]">{a.agreementNumber || '—'}</td>
                       {showAgrCol('customerName') && <td className="p-3 text-xs border-r border-[#141414]/10 font-bold">{agrParty.get(a.id) || '—'}</td>}
+                      {showAgrCol('mainCustomer') && <td className="p-3 text-xs border-r border-[#141414]/10">{agrMain.get(a.id) || '—'}</td>}
                       {showAgrCol('startDate') && <td className="p-3 text-xs border-r border-[#141414]/10">{a.startDate || '—'}</td>}
                       {showAgrCol('endDate') && <td className="p-3 text-xs border-r border-[#141414]/10">{a.endDate || '—'}</td>}
                       {showAgrCol('origin') && <td className="p-3 text-xs border-r border-[#141414]/10">{a.origin || '—'}</td>}
@@ -21194,8 +21212,8 @@ export default function App() {
                 the contract is booked under it (within its volume). */}
             {(() => {
               const cust = customers.find(c => c.name === customer);
-              const mergedAway = mergedAwayContractNumbers(contracts);
-              const left = (a: Agreement) => { const cap = agreementCap(a); return cap > 0 ? cap - agreementContractedVolume(a.id, contracts, mergedAway) : null; };
+              const mergedAway = mergedAwayContractNumbers(agreementContracts);
+              const left = (a: Agreement) => { const cap = agreementCap(a); return cap > 0 ? cap - agreementContractedVolume(a.id, agreementContracts, mergedAway) : null; };
               const custAgreements = customer
                 ? agreements.filter(a => a.active !== false && agreementIsForCustomer(a, cust, customer, customers))
                     .sort((a, b) => (b.startDate || '').localeCompare(a.startDate || '') || a.agreementNumber.localeCompare(b.agreementNumber, undefined, { numeric: true }))
@@ -24314,7 +24332,7 @@ export default function App() {
                           const a = agreements.find(x => x.id === quoteAgreementId);
                           if (!a) return '—';
                           const cap = agreementCap(a);
-                          const left = cap > 0 ? cap - agreementContractedVolume(a.id, contracts) : null;
+                          const left = cap > 0 ? cap - agreementContractedVolume(a.id, agreementContracts) : null;
                           return <>{a.agreementNumber}{left !== null && <span className={`ml-2 font-normal ${left < (config.volumeMt || 0) ? 'text-red-700 font-bold' : 'opacity-60'}`}>{fmtN(left, 2)} MT left</span>}</>;
                         })()}</td></tr>
                       </tbody>
@@ -27816,9 +27834,11 @@ export default function App() {
                         const cust = customers.find(c => c.id === ec.customerNumber || c.customerNumber === ec.customerNumber) || customers.find(c => c.name === ec.customerName);
                         const mine = agreements.filter(a => (a.active !== false && agreementIsForCustomer(a, cust, ec.customerName, customers)) || a.id === ec.agreementId);
                         // Left to book for THIS contract: the cap less every other contract on it.
-                        const others = contracts.filter(c => c.id !== ec.id);
+                        const others = agreementContracts.filter(c => c.id !== ec.id);
                         const leftFor = (a: Agreement) => { const cap = agreementCap(a); return cap > 0 ? cap - agreementContractedVolume(a.id, others) : null; };
-                        const cur = agreements.find(a => a.id === ec.agreementId);
+                        // No agreement picked: the customer group's agreement it joins automatically.
+                        const auto = ec.agreementId ? undefined : autoAgreementFor(ec, agreements, customers);
+                        const cur = agreements.find(a => a.id === ec.agreementId) || auto;
                         const curLeft = cur ? leftFor(cur) : null;
                         return (
                           <>
@@ -27832,14 +27852,16 @@ export default function App() {
                               }}
                               className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
                             >
-                              <option value="">{mine.length ? 'No agreement' : 'No agreements for this customer'}</option>
+                              <option value="">{auto ? `Automatic: ${auto.agreementNumber} (customer group)` : mine.length ? 'No agreement' : 'No agreements for this customer'}</option>
                               {ec.agreementId && !cur && <option value={ec.agreementId}>{ec.agreementNumber || ec.agreementId} (not found)</option>}
                               {mine.map(a => {
                                 const l = leftFor(a);
                                 return <option key={a.id} value={a.id}>{a.agreementNumber}{a.active === false ? ' (inactive)' : ''}{l !== null ? ` · ${fmtN(l, 2)} MT available` : ''}</option>;
                               })}
                             </select>
-                            <div className="text-[10px] opacity-50">Picking an agreement fills its origin, shipping and payment terms, margin, ocean freight, yield / loss and product differentials.</div>
+                            <div className="text-[10px] opacity-50">{auto
+                              ? `Counts toward ${auto.agreementNumber} automatically: the customer is in its customer group and the start date is in its period. Pick it to also fill its terms, margin, freight and differentials.`
+                              : 'Picking an agreement fills its origin, shipping and payment terms, margin, ocean freight, yield / loss and product differentials.'}</div>
                             {cur && curLeft !== null && (ec.contractVolume || 0) > curLeft + 1e-6 && (
                               <div className="text-[10px] font-bold text-red-700">{fmtN(ec.contractVolume || 0, 2)} MT is more than agreement {cur.agreementNumber} allows for this contract ({fmtN(curLeft, 2)} MT).</div>
                             )}
@@ -28491,8 +28513,12 @@ export default function App() {
         {editingAgreement && (() => {
           const ea = editingAgreement;
           const isNew = !agreements.some(a => a.id === ea.id);
-          const booked = contractsUnderAgreement(ea.id, contracts);
-          const contracted = agreementContractedVolume(ea.id, contracts);
+          // Booked so far, with the contracts this group / period takes automatically.
+          const formContracts = withAutoAgreements(contracts, agreements.some(a => a.id === ea.id) ? agreements.map(a => a.id === ea.id ? ea : a) : [...agreements, ea], customers);
+          const booked = contractsUnderAgreement(ea.id, formContracts);
+          const contracted = agreementContractedVolume(ea.id, formContracts);
+          // Only contracts linked by their own agreement number stop a delete.
+          const linkedOwn = contractsUnderAgreement(ea.id, contracts);
           const cap = agreementCap(ea);
           const productOptions = buildOrderProductOptions(undefined, { selectableOnly: true });
           const defaultDiff = (key: string) => {
@@ -28537,13 +28563,16 @@ export default function App() {
                             value={gid}
                             onChange={(e) => {
                               const g = customerGroups.find(x => x.id === e.target.value);
-                              if (!g) { set({ customerGroupId: undefined, customerGroupName: undefined }); return; }
-                              // Empty fields take the group's customers' defaults (the first one that has each).
+                              if (!g) { set({ customerGroupId: undefined, customerGroupName: undefined, mainCustomerId: undefined }); return; }
                               const inGroup = customersSorted.filter(c => c.customerGroupId === g.id);
-                              const loc = inGroup.map(c => activeLocationName(c.defaultLocation)).find(Boolean);
-                              const terms = inGroup.map(c => normalizePaymentTerms(c.defaultPaymentTerms)).find(Boolean);
+                              // Main Customer: kept when it's in the new group; a one-customer group's only customer.
+                              const main = inGroup.find(c => c.id === ea.mainCustomerId) || (inGroup.length === 1 ? inGroup[0] : undefined);
+                              // Empty fields take the main customer's defaults, else the first group customer that has each.
+                              const pool = main ? [main, ...inGroup] : inGroup;
+                              const loc = pool.map(c => activeLocationName(c.defaultLocation)).find(Boolean);
+                              const terms = pool.map(c => normalizePaymentTerms(c.defaultPaymentTerms)).find(Boolean);
                               set({
-                                customerGroupId: g.id, customerGroupName: g.name, customerId: '', customerName: '',
+                                customerGroupId: g.id, customerGroupName: g.name, customerId: '', customerName: '', mainCustomerId: main?.id,
                                 ...(!ea.origin && loc ? { origin: loc } : {}),
                                 ...(!ea.paymentTerms && terms ? { paymentTerms: terms } : {}),
                               });
@@ -28561,6 +28590,28 @@ export default function App() {
                                 ? `Saved with customer ${ea.customerName}, who isn't in a customer group — pick the group.`
                                 : 'Every customer in the group can book contracts under this agreement.'}
                           </div>
+                          <label className="text-[10px] uppercase font-bold opacity-50 block pt-2">Main Customer</label>
+                          <select
+                            value={ea.mainCustomerId || ''}
+                            onChange={(e) => {
+                              const c = customers.find(x => x.id === e.target.value);
+                              set({
+                                mainCustomerId: c?.id,
+                                // Empty fields take the main customer's defaults.
+                                ...(c && !ea.origin && activeLocationName(c.defaultLocation) ? { origin: activeLocationName(c.defaultLocation) } : {}),
+                                ...(c && !ea.paymentTerms && normalizePaymentTerms(c.defaultPaymentTerms) ? { paymentTerms: normalizePaymentTerms(c.defaultPaymentTerms) } : {}),
+                              });
+                            }}
+                            disabled={!gid && !members.length}
+                            className={`${field} disabled:opacity-50`}
+                          >
+                            <option value="">{gid || members.length ? 'Select Main Customer' : 'Pick the customer group first'}</option>
+                            {ea.mainCustomerId && !members.some(c => c.id === ea.mainCustomerId) && (
+                              <option value={ea.mainCustomerId}>{customers.find(c => c.id === ea.mainCustomerId)?.name || ea.mainCustomerId} (not in this group)</option>
+                            )}
+                            {members.map(c => <option key={c.id} value={c.id}>{c.name}{c.customerNumber ? ` (${c.customerNumber})` : ''}</option>)}
+                          </select>
+                          <div className="text-[10px] opacity-60 leading-snug">The Sales Agreement uses its corporate name, address, customer number and contacts.</div>
                         </>
                       );
                     })()}
@@ -28736,8 +28787,8 @@ export default function App() {
                   {!isNew && (
                     <button
                       onClick={() => deleteAgreement(ea)}
-                      disabled={booked.length > 0}
-                      title={booked.length ? 'Contracts are booked under this agreement — inactivate it instead.' : 'Delete this agreement'}
+                      disabled={linkedOwn.length > 0}
+                      title={linkedOwn.length ? 'Contracts are booked under this agreement — inactivate it instead.' : 'Delete this agreement'}
                       className="px-6 py-4 border border-red-600 text-red-700 font-bold text-xs uppercase hover:bg-red-600 hover:text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-red-700"
                     >
                       <Trash2 size={14} />
@@ -28754,15 +28805,15 @@ export default function App() {
         {agreementContractsPopup && (() => {
           const a = agreements.find(x => x.id === agreementContractsPopup);
           if (!a) return null;
-          const mergedAway = mergedAwayContractNumbers(contracts);
-          const list = contractsUnderAgreement(a.id, contracts)
+          const mergedAway = mergedAwayContractNumbers(agreementContracts);
+          const list = contractsUnderAgreement(a.id, agreementContracts)
             .slice()
             .sort((x, y) => (y.contractDate || y.startDate || '').localeCompare(x.contractDate || x.startDate || ''));
           // Merged into a contract on THIS agreement: that one carries the volume.
           // Merged into one elsewhere: still counted here (it's booked here).
           const carrierOf = (c: Contract) => agreementMergeCarrier(c, mergedAway);
           const mergedElsewhere = (c: Contract) => !carrierOf(c) && (mergedAway.get((c.contractNumber || '').trim()) || [])[0];
-          const total = agreementContractedVolume(a.id, contracts, mergedAway);
+          const total = agreementContractedVolume(a.id, agreementContracts, mergedAway);
           const cap = agreementCap(a);
           return (
           <div className="fixed inset-0 z-[700] flex items-center-safe justify-center p-6 bg-[#141414]/60 backdrop-blur-sm overflow-y-auto" onClick={() => setAgreementContractsPopup(null)}>
@@ -28808,8 +28859,8 @@ export default function App() {
                       const merged = !!carrier;
                       const elsewhere = mergedElsewhere(c);
                       return (
-                        <tr key={c.id} className={`hover:bg-blue-50 cursor-pointer transition-colors ${c.active === false ? 'opacity-60' : ''}`} onClick={() => { setSelectedContractDetail(c); setAgreementContractsPopup(null); }}>
-                          <td className="px-3 py-2 font-mono font-bold">{c.contractNumber || '—'}</td>
+                        <tr key={c.id} className={`hover:bg-blue-50 cursor-pointer transition-colors ${c.active === false ? 'opacity-60' : ''}`} onClick={() => { setSelectedContractDetail(contracts.find(x => x.id === c.id) || c); setAgreementContractsPopup(null); }}>
+                          <td className="px-3 py-2 font-mono font-bold whitespace-nowrap">{c.contractNumber || '—'}{c.agreementAuto && <span className="ml-1.5 px-1 py-0.5 text-[9px] font-bold uppercase bg-blue-50 text-blue-800 border border-blue-200 font-sans" title="Included automatically: the customer is in this agreement's customer group and the contract starts in its period (no agreement number on the contract).">Auto</span>}</td>
                           <td className="px-3 py-2">{c.customerName || '—'}</td>
                           <td className="px-3 py-2">{c.contractDate || '—'}</td>
                           <td className="px-3 py-2">{c.startDate || '—'}</td>
@@ -29999,6 +30050,7 @@ export default function App() {
             people={people}
             customerGroups={customerGroups}
             customers={customers}
+            agreementContracts={agreementContracts}
             contractStats={contractVolumeStats}
             toShortform={productToShortform}
             lineItemToShortform={lineItemToShortform}
@@ -30016,7 +30068,7 @@ export default function App() {
                 // Agreements are with a customer group: the customer's group (or,
                 // when it has none, the customer — pick a group before saving).
                 ...(c?.customerGroupId && customerGroups.some(g => g.id === c.customerGroupId)
-                  ? { customerGroupId: c.customerGroupId, customerGroupName: customerGroups.find(g => g.id === c.customerGroupId)?.name, customerId: '', customerName: '' }
+                  ? { customerGroupId: c.customerGroupId, customerGroupName: customerGroups.find(g => g.id === c.customerGroupId)?.name, customerId: '', customerName: '', mainCustomerId: c.id }
                   : { customerId: c?.id || '', customerName: c?.name || '' }),
                 startDate: '', endDate: '',
                 marginCadMt: c?.defaultMargin || 0,

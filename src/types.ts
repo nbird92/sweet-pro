@@ -389,6 +389,10 @@ export interface Contract {
    *  what it's for (e.g. BonSucro) — ÷ FX on a USD contract. Read through
    *  contractCustomCharges (it also reads the single charge below). */
   customCharges?: CustomCharge[];
+  /** VIEW-ONLY, never saved: set by withAutoAgreements on a contract that joins
+   *  an agreement automatically (its customer is in the agreement's customer
+   *  group) rather than through its own agreement number. */
+  agreementAuto?: boolean;
   /** @deprecated the single custom charge saved before customCharges. */
   customChargeCadMt?: number;
   /** @deprecated its description. */
@@ -447,6 +451,9 @@ export interface Agreement {
   customerGroupId?: string;
   /** Its name, mirrored for display. */
   customerGroupName?: string;
+  /** Main customer — one of the group's customers. The Sales Agreement takes
+   *  its corporate name, address, customer number and contacts. */
+  mainCustomerId?: string;
   /** Agreements saved before they were with a customer group: the one customer
    *  (its group is used — agreementGroupId). '' once a group is picked. */
   customerId: string;
