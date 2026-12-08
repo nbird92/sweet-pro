@@ -84,7 +84,7 @@ import { generateBolPdf } from './bolPdf';
 import { generateCoaPdf, isLiquidSugar, resolveCoaSugarType } from './coaPdf';
 import { generateDocumentPackagePdf } from './documentPackagePdf';
 import { sendGmail, idempotencyKey } from './utils/sendEmail';
-import type { EmailDocumentType, CustomerImportRules, QuoteTimeframe, Agreement, AgreementProduct } from './types';
+import type { EmailDocumentType, CustomerImportRules, ShipToImportRules, QuoteTimeframe, Agreement, AgreementProduct } from './types';
 // Full-page components are code-split (React.lazy) so their code loads only when
 // the page is first opened, shrinking the initial bundle. Rendered inside one
 // <Suspense> at the renderContent() call site.
@@ -11281,6 +11281,15 @@ export default function App() {
   const [isAddingFreightRate, setIsAddingFreightRate] = useState(false);
   const [isAddingCarrier, setIsAddingCarrier] = useState(false);
   const [showPreviousWeeks, setShowPreviousWeeks] = useState(false);
+  // Shipment Schedule: show the open (empty) appointment rows, or only booked
+  // ones. Remembered on this browser.
+  const [showEmptyScheduleSlots, setShowEmptyScheduleSlotsState] = useState<boolean>(() => {
+    try { return localStorage.getItem('sweetpro.scheduleShowEmptySlots') !== '0'; } catch { return true; }
+  });
+  const setShowEmptyScheduleSlots = (v: boolean) => {
+    setShowEmptyScheduleSlotsState(v);
+    try { localStorage.setItem('sweetpro.scheduleShowEmptySlots', v ? '1' : '0'); } catch { /* ignore */ }
+  };
   // Toolbar search for the Shipment Schedule page (lab-style): filters the grid to
   // just the matching shipments and force-reveals only the weeks/bays/days/slots
   // that contain a match, so hits in collapsed or previous weeks always surface.
@@ -12922,16 +12931,23 @@ export default function App() {
    *  no default leaves the field as it is. */
   /** New order: the ship-to's default product (the location's import rules —
    *  its any-form entry, else its first) is selected in the line entry row.
+   *  When the ship-to has none (or none is picked yet), the customer's own
+   *  default product (customer import rules) is used instead.
    *  A product the user picked there stays; one this put there is swapped (or
-   *  cleared) when the ship-to changes. Inactive / retired-site products are
-   *  never picked. */
+   *  cleared) when the ship-to / customer changes. Inactive / retired-site
+   *  products are never picked. */
   const applyShipToDefaultProduct = (cust: Customer | undefined, shipToId: string) => {
     if (editingOrder || editingLineItemIdx !== null) return;
     const loc = cust?.shipToLocations?.find(l => l.id === shipToId);
-    const list = (loc?.importRules?.defaultProducts || []).filter(p => p.productKey || p.productValue);
-    const def = list.find(p => p.sugarForm === '') || list[0];
-    const opts = def ? buildOrderProductOptions(undefined, { selectableOnly: true }) : [];
-    const opt = def ? (opts.find(o => !!def.productKey && o.key === def.productKey) || opts.find(o => !!def.productValue && o.value === def.productValue)) : undefined;
+    let opts: ReturnType<typeof buildOrderProductOptions> | null = null;
+    const resolve = (rules?: ShipToImportRules | CustomerImportRules) => {
+      const list = (rules?.defaultProducts || []).filter(p => p.productKey || p.productValue);
+      const def = list.find(p => p.sugarForm === '') || list[0];
+      if (!def) return undefined;
+      opts = opts || buildOrderProductOptions(undefined, { selectableOnly: true });
+      return opts.find(o => !!def.productKey && o.key === def.productKey) || opts.find(o => !!def.productValue && o.value === def.productValue);
+    };
+    const opt = resolve(loc?.importRules) || resolve(cust?.importRules);
     const prev = newLineItem;
     const wasAuto = !!shipToAutoProductRef.current && prev.productKey === shipToAutoProductRef.current;
     if (prev.productKey && !wasAuto) return;
@@ -15530,6 +15546,10 @@ export default function App() {
               <ToolbarSelect label="Location" value={scheduleLocation} onChange={setScheduleLocation}
                 options={activeLocations.map(loc => ({ value: loc.name, label: loc.name }))} />
               <ToolbarToggle label="Show previous weeks" checked={showPreviousWeeks} onChange={setShowPreviousWeeks} />
+              <ToolbarToggle label={showEmptyScheduleSlots ? 'Hide empty time slots' : 'Show empty time slots'}
+                checked={!showEmptyScheduleSlots} onChange={(hide) => setShowEmptyScheduleSlots(!hide)}
+                icon={showEmptyScheduleSlots ? <EyeOff size={12} /> : <Eye size={12} />}
+                title={showEmptyScheduleSlots ? 'Hide the open appointment times and list only booked shipments' : 'Show every appointment time again, booked or open'} />
               {(() => { const locTz = locationTimeZone(locationName); return (
                 <span className="text-[10px] uppercase font-bold opacity-70 whitespace-nowrap" title={`Appointment times are stored in ${locationName}'s local time (${locTz}) and shown in your Dashboard time zone (${appTimeZone}).`}>
                   Times in {tzShort(appTimeZone)}{locTz !== appTimeZone ? ` · dock ${tzShort(locTz)}` : ''}
@@ -15690,6 +15710,11 @@ export default function App() {
                                                   </tr>
                                                 </thead>
                                                 <tbody>
+                                                  {!showEmptyScheduleSlots && !searchingSchedule && shipmentCount === 0 && (
+                                                    <tr className="border-b border-[#141414]/5">
+                                                      <td colSpan={17} className="px-2 py-1.5 text-[10px] italic opacity-40">No shipments booked — empty time slots are hidden.</td>
+                                                    </tr>
+                                                  )}
                                                   {/* All time slots: standard + non-standard imported times, sorted chronologically */}
                                                   {mergedTimeSlots.map(slot => {
                                                     const isStandardSlot = locationTimeSlots.includes(slot);
@@ -15698,6 +15723,8 @@ export default function App() {
                                                     if (!isStandardSlot && shipments.length === 0) return null;
                                                     // While searching, show only matched slots — hide the empty grid placeholders.
                                                     if (searchingSchedule && shipments.length === 0) return null;
+                                                    // "Hide empty time slots" on the toolbar: booked rows only.
+                                                    if (!showEmptyScheduleSlots && shipments.length === 0) return null;
                                                     if (shipments.length === 0) {
                                                       return (
                                                         <tr key={slot} className="group hover:bg-[#F5F5F5] transition-colors border-b border-[#141414]/5">
