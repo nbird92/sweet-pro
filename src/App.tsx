@@ -4213,6 +4213,41 @@ export default function App() {
     }
     return { byBol, byPo };
   }, [orders, customers]);
+  // A schedule shipment's customer from its ORDER — same BOL (unless that order
+  // carries a different PO: a reused BOL number), else the one customer whose
+  // orders carry its PO. Used when the shipment's own customer isn't in the
+  // Customers table (a dock-sheet / shipment-log name like "WONDER KITCHENER").
+  const customerNameSet = useMemo(() => new Set(customers.map(c => (c.name || '').trim().toUpperCase()).filter(Boolean)), [customers]);
+  const isCustomerName = (n?: string) => !!(n || '').trim() && customerNameSet.has((n || '').trim().toUpperCase());
+  const orderCustomerIndex = useMemo(() => {
+    const byBol = new Map<string, Array<{ customer: string; po: string }>>();
+    const byPo = new Map<string, Set<string>>();
+    for (const o of orders) {
+      const cust = (o.customer || '').trim();
+      if (!cust || !customerNameSet.has(cust.toUpperCase())) continue;
+      const pk = poKey(o.po || '');
+      const bk = (o.bolNumber || '').trim().toUpperCase();
+      if (bk) { if (!byBol.has(bk)) byBol.set(bk, []); byBol.get(bk)!.push({ customer: cust, po: pk }); }
+      if (/^\d{5,}$/.test(pk)) { if (!byPo.has(pk)) byPo.set(pk, new Set()); byPo.get(pk)!.add(cust); }
+    }
+    return { byBol, byPo };
+  }, [orders, customerNameSet]);
+  const orderCustomerFor = (s: { bol?: string; po?: string }): string => {
+    const pk = poKey(s.po || '');
+    const bk = (s.bol || '').trim().toUpperCase();
+    const bolHit = (bk ? orderCustomerIndex.byBol.get(bk) || [] : []).find(h => !pk || !h.po || h.po === pk);
+    if (bolHit) return bolHit.customer;
+    const poCusts = /^\d{5,}$/.test(pk) ? orderCustomerIndex.byPo.get(pk) : undefined;
+    return poCusts && poCusts.size === 1 ? [...poCusts][0] : '';
+  };
+  /** The customer a schedule shipment shows: its own when that's a customer,
+   *  else its order's, else what it carries (or the resolver found). */
+  const shipmentCustomer = (s: Pick<Shipment, 'customer' | 'bol' | 'po'>, resolved?: string): string => {
+    const own = (s.customer || '').trim();
+    if (isCustomerName(own)) return own;
+    return orderCustomerFor(s) || own || (resolved || '');
+  };
+
   // PO fallback only for real PO numbers (5+ digits): poKey keeps just the digits,
   // so a transfer ref like "SHER-TOTE-FERG-25" would collapse to "25" and hit an
   // unrelated order.
@@ -7765,6 +7800,25 @@ export default function App() {
     // All package documents show the invoice's scaled Qty (MT) — the official
     // weighed quantity — not the ordered quantity.
     const scaled = scaleDocSourcesToInvoice(inv, shipment, orderOverride);
+    // Scale Ticket Gross / Tare: from this invoice's shipment, else any schedule
+    // shipment of the same load (its id, or its BOL — the sheet's or the unique
+    // one) that has them recorded, the nearest date first.
+    {
+      const bols = new Set([bolKeyOf(inv.bolNumber), bolKeyOf(invoiceSheetBol(inv))].filter(Boolean));
+      const day = (d?: string) => { const t = Date.parse((d || '').slice(0, 10)); return Number.isFinite(t) ? t : NaN; };
+      const invDay = day(inv.date);
+      const dist = (sh: Shipment) => { const d = day(sh.date); return Number.isFinite(d) && Number.isFinite(invDay) ? Math.abs(d - invDay) : Number.MAX_SAFE_INTEGER; };
+      const linked = [...hamiltonShipments, ...vancouverShipments]
+        .filter(sh => (inv.shipmentId && sh.id === inv.shipmentId) || bols.has(bolKeyOf(sh.bol)))
+        .sort((a, b) => (a.id === shipment.id ? -1 : b.id === shipment.id ? 1 : dist(a) - dist(b)));
+      const pick = (f: 'grossWeight' | 'tareWeight') => {
+        const own = scaled.shipment[f];
+        if (typeof own === 'number' && own > 0) return own;
+        return linked.map(sh => sh[f]).find((v): v is number => typeof v === 'number' && v > 0);
+      };
+      const grossWeight = pick('grossWeight'), tareWeight = pick('tareWeight');
+      if (grossWeight || tareWeight) scaled.shipment = { ...scaled.shipment, grossWeight, tareWeight };
+    }
     // Invoiced loads are outbound — the Scale Ticket's Shipping box is marked.
     const proForma = proFormaDataForInvoice(inv);
     // A reversed invoice (a value in its Reversals field): the Reversal Document,
@@ -10159,6 +10213,31 @@ export default function App() {
     console.log(`[customers] moved ${fixedInv.length} invoice(s) and ${fixedOrd.length} order(s) to the current customer name: ${moves.join('; ')}`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [invoices, orders, customers, user, lastSynced]);
+
+  // SHIPMENT CUSTOMER REPAIR. Schedule rows created from the dock sheet or a
+  // shipment log keep that sheet's customer text ("WONDER KITCHENER"), which may
+  // be no customer at all and not the load's customer (PO 10720700 is POST USA's
+  // order). A shipment whose customer isn't in the Customers table takes its
+  // order's customer (same BOL, else same PO — orderCustomerFor). Converges: the
+  // new name is a customer's. Names with no order to go by are left alone.
+  useEffect(() => {
+    if (!user || !lastSynced || !customers.length || !orders.length) return;
+    const fixes = new Map<string, string>();
+    for (const sh of [...hamiltonShipments, ...vancouverShipments]) {
+      const own = (sh.customer || '').trim();
+      if (!own || isCustomerName(own)) continue;
+      const to = orderCustomerFor(sh);
+      if (to && to !== own) fixes.set(sh.id, to);
+    }
+    if (!fixes.size) return;
+    const fix = (sh: Shipment): Shipment => (fixes.has(sh.id) ? { ...sh, customer: fixes.get(sh.id)! } : sh);
+    const changed = [...hamiltonShipments, ...vancouverShipments].filter(sh => fixes.has(sh.id)).map(fix);
+    setHamiltonShipments(prev => prev.map(fix));
+    setVancouverShipments(prev => prev.map(fix));
+    saveNow(COLLECTIONS.shipments, changed);
+    console.log(`[customers] ${changed.length} shipment(s) took their order's customer: ${changed.map(sh => `${sh.po || sh.bol} → ${sh.customer}`).join('; ')}`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hamiltonShipments, vancouverShipments, orderCustomerIndex, customerNameSet, user, lastSynced]);
 
   // ── Departments (People page table) ────────────────────────────────────
   // Every department name in use: the built-ins, the table, and any value a
@@ -15498,7 +15577,7 @@ export default function App() {
         const sRes = resolveRecord({ bol: s.bol, po: s.po });
         const lots = (s.lotNumbers || (s.lotNumber ? [s.lotNumber] : [])).join(' ');
         const fields = [
-          s.customer, s.product, s.po, s.bol, s.carrier, s.contractNumber, s.trailerNo,
+          s.customer, shipmentCustomer(s, sRes.customer), s.product, s.po, s.bol, s.carrier, s.contractNumber, s.trailerNo,
           s.notes, s.status, lots,
           sRes.customer, sRes.product, sRes.po, sRes.bolNumber, sRes.carrier,
           sRes.contractNumber, sRes.trailerNo, sRes.lotCode,
@@ -15786,7 +15865,7 @@ export default function App() {
                                                       <td key="deliveryDate" className="px-2 py-1 text-[10px] border-r border-[#141414]/5">{s.deliveryDate || '—'}</td>
                                                       ),
                                                       customer: (
-                                                      <td key="customer" className="px-2 py-1 text-[10px] border-r border-[#141414]/5 font-black">{s.customer || sRes.customer || '—'}</td>
+                                                      <td key="customer" className="px-2 py-1 text-[10px] border-r border-[#141414]/5 font-black">{shipmentCustomer(s, sRes.customer) || '—'}</td>
                                                       ),
                                                       shipTo: (
                                                       <td key="shipTo" className="px-2 py-1 text-[10px] border-r border-[#141414]/5">{transferForShipment(s)?.to || shipToForShipment({ bol: s.bol || sRes.bolNumber, po: s.po || sRes.po }) || '—'}</td>

@@ -14,12 +14,29 @@ export interface GenerateScaleTicketParams {
   direction?: 'shipping' | 'receiving';
 }
 
+/** A recorded truck weight in kg for the ticket. Weights are kept as entered;
+ *  a value under 1,000 can only be tonnes (a truck never weighs < 1 t), so it is
+ *  converted. Blank when nothing was recorded. */
+const weightKg = (v?: number): number => (typeof v === 'number' && v > 0 ? (v < 1000 ? v * 1000 : v) : 0);
+const fmtKg = (kg: number): string => (kg > 0 ? Math.round(kg).toLocaleString() : '');
+
+/** Gross / Tare / Net (kg) for a shipment's ticket. Net is the scaled qty (the
+ *  official on-trailer weight) when recorded, else Gross − Tare. Gross falls
+ *  back to the net when no gross was recorded (the ticket's long-standing look). */
+export function scaleTicketWeights(shipment: Pick<Shipment, 'scaledQty' | 'grossWeight' | 'tareWeight'>): { gross: string; tare: string; net: string } {
+  const gross = weightKg(shipment.grossWeight);
+  const tare = weightKg(shipment.tareWeight);
+  const scaled = shipment.scaledQty && shipment.scaledQty > 0 ? shipment.scaledQty * 1000 : 0;
+  const net = scaled || (gross > 0 && tare > 0 && gross > tare ? gross - tare : 0);
+  return { gross: fmtKg(gross || net), tare: fmtKg(tare), net: fmtKg(net) };
+}
+
 /** Draw a Scale (weigh) Ticket matching the customer-provided Google Sheets
  *  template ("Scale Ticket" tab): title, Shipping/Receiving checkboxes, a plain
  *  label/value list (Pick Up Date, BOL #, PO #, Carrier, Trailer #, Gross/Tare/
  *  Net Weight, Goods Ordered, Item Code, Notes) and Driver / Authorized
- *  signature lines. Weight VALUES are intentionally left blank — recorded at
- *  the scale. */
+ *  signature lines. Weights come from the shipment (Gross / Tare Weight, scaled
+ *  qty); any not recorded are left blank for the scale. */
 export function renderScaleTicketInto(doc: jsPDF, {
   shipment,
   order,
@@ -30,10 +47,11 @@ export function renderScaleTicketInto(doc: jsPDF, {
 }: GenerateScaleTicketParams): void {
   const tpl = docTemplate('scaleTicket');
   if (tpl) {
-    // Scaled qty (MT) is the official on-trailer weight — printed in kg when known.
-    const scaledKg = shipment.scaledQty && shipment.scaledQty > 0 ? Math.round(shipment.scaledQty * 1000).toLocaleString() : '';
+    // Gross / Tare from the shipment (recorded at the scale); Net is the scaled
+    // qty (MT, the official on-trailer weight) — all printed in kg when known.
+    const w = scaleTicketWeights(shipment);
     renderTemplateGridInto(doc, tpl.grid, {
-      tokens: { ...commonDocTokens({ shipment, order, carrier }), total_gross: scaledKg, total_net: scaledKg, tare_weight: '', item_code: '' },
+      tokens: { ...commonDocTokens({ shipment, order, carrier }), total_gross: w.gross, total_net: w.net, tare_weight: w.tare, item_code: '' },
       items: [{ description: order?.product || shipment.product || '' }],
       marks: direction === 'receiving' ? ['Receiving'] : direction === 'shipping' ? ['Shipping'] : [],
       logoDataUrl: tpl.logo,
@@ -92,14 +110,12 @@ export function renderScaleTicketInto(doc: jsPDF, {
   row('Customer PO #:', order?.po || shipment.po || '');
   row('Carrier:', carrier?.name || shipment.carrier || '');
   row('Trailer #:', shipment.trailerNo || '');
-  // The scaled quantity (MT) is the official on-trailer product weight — when it
-  // has been recorded, print it (in kg); otherwise leave for the scale operator.
-  const scaledKg = shipment.scaledQty && shipment.scaledQty > 0
-    ? Math.round(shipment.scaledQty * 1000).toLocaleString()
-    : '';
-  row('Gross Weight (kg):', scaledKg);
-  row('Tare Weight:', '');
-  row('Net Weight (kg):', scaledKg);
+  // Gross / Tare recorded on the shipment; Net = the scaled quantity (MT, the
+  // official on-trailer weight), else Gross − Tare. Blank → left for the scale.
+  const w = scaleTicketWeights(shipment);
+  row('Gross Weight (kg):', w.gross);
+  row('Tare Weight (kg):', w.tare);
+  row('Net Weight (kg):', w.net);
   row('Goods Ordered:', order?.product || shipment.product || '');
   row('Item Code:', '');
   row('Notes:', '');
