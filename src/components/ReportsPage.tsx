@@ -1642,9 +1642,8 @@ export default function ReportsPage({
       let onOrderMt = 0;
       orderIdx.forEach(i => { onOrderMt += ordMt(orders[i]); });
 
-      // Active contracts only — Active flag on and not past the end date (the
-      // table's Active / Closed status). The report year scopes sales and orders,
-      // never which contracts show.
+      // Every Active contract and no Inactive one — the Active flag alone decides
+      // (dates, volume and the report year never do).
       const custContracts = contracts.filter(ct => isContractActive(ct)
         && ((num && norm(ct.customerNumber) === num) || names.has(norm(ct.customerName))));
       const contractRows = custContracts.map(ct => {

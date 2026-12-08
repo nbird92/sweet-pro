@@ -229,7 +229,7 @@ export function renderCustomerReportInto(doc: jsPDF, data: CustomerReportData): 
   // Same columns as the customer card's Contracts table.
   const body = rows.map(c => [
     c.contractNumber,
-    c.active ? 'Active' : 'Closed',
+    c.active ? 'Active' : 'Inactive',
     c.product,
     c.origin || '—',
     `${c.startDate ? fmtDate(c.startDate) : '—'} – ${c.endDate ? fmtDate(c.endDate) : '—'}`,

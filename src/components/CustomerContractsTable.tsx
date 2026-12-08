@@ -20,9 +20,9 @@ const fmtDate = (s?: string) => {
   return isNaN(d.getTime()) ? s : d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 };
 
-/** Active = not switched off and not past its end date. */
-export const isContractActive = (c: Contract, today = new Date().toISOString().slice(0, 10)) =>
-  c.active !== false && (!c.endDate || c.endDate >= today);
+/** A contract is Active or Inactive by its Active flag alone — dates and
+ *  volume never change it (there is no "closed" state). */
+export const isContractActive = (c: Pick<Contract, 'active'>) => c.active !== false;
 
 export default function CustomerContractsTable({ rows, label, onOpenContract, emptyMessage = 'No contracts for this customer.' }: {
   rows: CustomerContractRow[];
@@ -40,7 +40,7 @@ export default function CustomerContractsTable({ rows, label, onOpenContract, em
     const c = r.contract;
     switch (key) {
       case 'contractNumber': return c.contractNumber || '';
-      case 'status': return isContractActive(c) ? 'Active' : 'Closed';
+      case 'status': return isContractActive(c) ? 'Active' : 'Inactive';
       case 'product': return productText(c);
       case 'origin': return c.origin || '';
       case 'term': return c.startDate || '';
@@ -100,7 +100,7 @@ export default function CustomerContractsTable({ rows, label, onOpenContract, em
                 <td className={`p-2 font-mono font-bold whitespace-nowrap ${onOpenContract ? 'text-blue-700 underline decoration-dotted underline-offset-2 group-hover:decoration-solid' : ''}`}>
                   {c.contractNumber || '(no number)'} {onOpenContract && <ExternalLink size={10} className="inline opacity-50" />}
                 </td>
-                <td className="p-2"><span className={`px-2 py-0.5 text-[9px] font-bold uppercase border ${act ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-gray-50 text-gray-500 border-gray-200'}`}>{act ? 'Active' : 'Closed'}</span></td>
+                <td className="p-2"><span className={`px-2 py-0.5 text-[9px] font-bold uppercase border ${act ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-gray-50 text-gray-500 border-gray-200'}`}>{act ? 'Active' : 'Inactive'}</span></td>
                 <td className="p-2">{productText(c)}</td>
                 <td className="p-2">{c.origin || '—'}</td>
                 <td className="p-2 whitespace-nowrap">{fmtDate(c.startDate)} – {fmtDate(c.endDate)}</td>

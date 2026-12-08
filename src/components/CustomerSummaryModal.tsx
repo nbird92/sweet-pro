@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import CustomerContractsTable from './CustomerContractsTable';
+import CustomerContractsTable, { isContractActive } from './CustomerContractsTable';
 import CustomerSalesByMonth, { MonthMatrix, invoiceProductsMt, type InvoiceLineLabel } from './CustomerSalesByMonth';
 import { X, Pencil, Building2, FileText, BarChart3, TrendingUp, Receipt, ExternalLink, Trash2, FileSignature, Handshake, Plus } from 'lucide-react';
 import { Customer, Contract, Invoice, Order, CustomerForecast, FiscalYear, Person, CustomerGroup, SavedQuote, Agreement } from '../types';
@@ -82,7 +82,7 @@ export default function CustomerSummaryModal({ customer, contracts, invoices, or
     .filter(c => c.customerNumber === customer.id || (customer.customerNumber && c.customerNumber === customer.customerNumber) || names.has(norm(c.customerName)) || (c.allowedCustomerIds || []).includes(customer.id))
     .sort((a, b) => (b.startDate || '').localeCompare(a.startDate || '')), [contracts, customer, names]);
   const today = new Date().toISOString().slice(0, 10);
-  const isActive = (c: Contract) => c.active !== false && (!c.endDate || c.endDate >= today);
+  const isActive = (c: Contract) => isContractActive(c); // the Active flag alone
   const statOf = (c: Contract) => {
     const s = contractStats.get(c.id);
     const taken = s?.taken ?? c.volumeTaken ?? 0;
