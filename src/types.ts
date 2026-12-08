@@ -442,6 +442,13 @@ export interface AgreementProduct {
 export interface Agreement {
   id: string;
   agreementNumber: string;
+  /** The customer group the agreement is with (Customer Groups). Every customer
+   *  in the group can book contracts under it, and all of them count. */
+  customerGroupId?: string;
+  /** Its name, mirrored for display. */
+  customerGroupName?: string;
+  /** Agreements saved before they were with a customer group: the one customer
+   *  (its group is used — agreementGroupId). '' once a group is picked. */
   customerId: string;
   customerName: string;
   startDate: string;

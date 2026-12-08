@@ -3,7 +3,7 @@
 // path that adds or changes contract volume must respect (Customer Quote →
 // Create Contract, Edit Contract, and the Merge / Transfer / Increase tools).
 
-import type { Agreement, Contract, Customer } from '../types';
+import type { Agreement, Contract, Customer, CustomerGroup } from '../types';
 
 const mt = (v: number) => v.toLocaleString(undefined, { maximumFractionDigits: 2 });
 
@@ -80,17 +80,52 @@ export function agreementCapViolations(agreements: Agreement[], before: Contract
     const now = agreementContractedVolume(a.id, after, mergedAfter);
     if (now > cap + 1e-6 && now > was + 1e-6) {
       const limit = (Number(a.maxVolume) || 0) > 0 ? 'Max Volume' : 'Original Volume';
-      out.push(`Agreement ${a.agreementNumber || '(no number)'}${a.customerName ? ` (${a.customerName})` : ''} allows ${mt(cap)} MT (its ${limit}). Its contracts would total ${mt(now)} MT, which is ${mt(now - cap)} MT over.`);
+      const party = a.customerGroupName || a.customerName;
+      out.push(`Agreement ${a.agreementNumber || '(no number)'}${party ? ` (${party})` : ''} allows ${mt(cap)} MT (its ${limit}). Its contracts would total ${mt(now)} MT, which is ${mt(now - cap)} MT over.`);
     }
   }
   return out;
 }
 
-/** Does the agreement belong to this customer? Matched by id, then by name. */
-export function agreementIsForCustomer(a: Agreement, customer: Pick<Customer, 'id' | 'name'> | undefined, customerName?: string): boolean {
-  if (customer && a.customerId && a.customerId === customer.id) return true;
-  const name = (customer?.name || customerName || '').trim().toLowerCase();
-  return !!name && (a.customerName || '').trim().toLowerCase() === name;
+const normName = (s?: string) => (s || '').trim().toLowerCase();
+
+/** The one customer an agreement saved before customer groups was with. */
+function agreementLegacyCustomer(a: Pick<Agreement, 'customerId' | 'customerName'>, customers: Customer[]): Customer | undefined {
+  return (a.customerId ? customers.find(c => c.id === a.customerId) : undefined)
+    || (a.customerName ? customers.find(c => normName(c.name) === normName(a.customerName)) : undefined);
+}
+
+/** The customer group an agreement is with: its own, else the group of the one
+ *  customer an older agreement was saved with. '' when neither. */
+export function agreementGroupId(a: Pick<Agreement, 'customerGroupId' | 'customerId' | 'customerName'>, customers: Customer[]): string {
+  if (a.customerGroupId) return a.customerGroupId;
+  return agreementLegacyCustomer(a, customers)?.customerGroupId || '';
+}
+
+/** Who the agreement is with, for display: its customer group, else the one
+ *  customer an older agreement was saved with. */
+export function agreementPartyName(a: Pick<Agreement, 'customerGroupId' | 'customerGroupName' | 'customerId' | 'customerName'>, groups: CustomerGroup[], customers: Customer[]): string {
+  const gid = agreementGroupId(a, customers);
+  return (gid && groups.find(g => g.id === gid)?.name) || a.customerGroupName || a.customerName || '';
+}
+
+/** The customers an agreement covers: every customer in its customer group
+ *  (plus, on an older agreement, the one customer it was saved with). */
+export function agreementCustomers(a: Agreement, customers: Customer[]): Customer[] {
+  return customers.filter(c => agreementIsForCustomer(a, c, undefined, customers));
+}
+
+/** Does the agreement cover this customer? Yes when the customer is in the
+ *  agreement's customer group. An older agreement saved with one customer also
+ *  covers that customer (matched by id, then name). Pass `customers` so an older
+ *  agreement's group can be found from its customer. */
+export function agreementIsForCustomer(a: Agreement, customer: Pick<Customer, 'id' | 'name' | 'customerGroupId'> | undefined, customerName?: string, customers: Customer[] = []): boolean {
+  const name = normName(customer?.name || customerName);
+  const cust = customer || (name ? customers.find(c => normName(c.name) === name) : undefined);
+  const gid = agreementGroupId(a, customers);
+  if (gid && cust?.customerGroupId === gid) return true;
+  if (cust && a.customerId && a.customerId === cust.id) return true;
+  return !!name && !!a.customerName && normName(a.customerName) === name;
 }
 
 export const AGREEMENT_PREFIX = 'AGR-';

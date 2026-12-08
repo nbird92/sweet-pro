@@ -19,6 +19,8 @@ interface Props {
   fiscalYears: FiscalYear[];
   people: Person[];
   customerGroups: CustomerGroup[];
+  /** Every customer — finds an older agreement's customer group. */
+  customers?: Customer[];
   contractStats: Map<string, { taken: number; onOrder: number; outstanding: number }>;
   toShortform: (name: string | undefined) => string;
   /** The invoice table's line resolver — sales name products exactly as that table does. */
@@ -61,7 +63,7 @@ const Stat = ({ label, value, sub }: { label: string; value: string; sub?: strin
   </div>
 );
 
-export default function CustomerSummaryModal({ customer, contracts, invoices, orders, customerForecasts, fiscalYears, people, customerGroups, contractStats, toShortform, lineItemToShortform, onEdit, onOpenContract, agreements = [], onOpenAgreement, onNewAgreement, onDeleteQuote, onBookContract, onClose }: Props) {
+export default function CustomerSummaryModal({ customer, contracts, invoices, orders, customerForecasts, fiscalYears, people, customerGroups, customers = [], contractStats, toShortform, lineItemToShortform, onEdit, onOpenContract, agreements = [], onOpenAgreement, onNewAgreement, onDeleteQuote, onBookContract, onClose }: Props) {
   const [tab, setTab] = useState<Tab>('details');
   const [openQuoteId, setOpenQuoteId] = useState<string | null>(null);
   const names = useMemo(() => new Set([norm(customer.name), ...itasNamesOf(customer).map(norm)].filter(Boolean)), [customer]);
@@ -81,8 +83,9 @@ export default function CustomerSummaryModal({ customer, contracts, invoices, or
   const custContracts = useMemo(() => contracts
     .filter(c => c.customerNumber === customer.id || (customer.customerNumber && c.customerNumber === customer.customerNumber) || names.has(norm(c.customerName)) || (c.allowedCustomerIds || []).includes(customer.id))
     .sort((a, b) => (b.startDate || '').localeCompare(a.startDate || '')), [contracts, customer, names]);
+  // Only Active contracts are listed (the Active flag alone); inactive ones are hidden.
+  const activeContracts = useMemo(() => custContracts.filter(c => isContractActive(c)), [custContracts]);
   const today = new Date().toISOString().slice(0, 10);
-  const isActive = (c: Contract) => isContractActive(c); // the Active flag alone
   const statOf = (c: Contract) => {
     const s = contractStats.get(c.id);
     const taken = s?.taken ?? c.volumeTaken ?? 0;
@@ -90,7 +93,7 @@ export default function CustomerSummaryModal({ customer, contracts, invoices, or
     return { taken, onOrder, outstanding: s?.outstanding ?? Math.max(0, (c.contractVolume || 0) - taken - onOrder) };
   };
   const contractSummary = useMemo(() => {
-    const active = custContracts.filter(isActive);
+    const active = activeContracts;
     const sum = (f: (c: Contract) => number) => active.reduce((s, c) => s + f(c), 0);
     const yr = new Date().getFullYear();
     const ytd = custInvoices.filter(i => (i.date || '').startsWith(String(yr))).reduce((s, i) => s + (i.qty || 0), 0);
@@ -103,7 +106,7 @@ export default function CustomerSummaryModal({ customer, contracts, invoices, or
       onOrder: sum(c => statOf(c).onOrder), outstanding: sum(c => statOf(c).outstanding), ytd, lastYr, ttm, yr,
       openOrderMt: openOrders.reduce((s, o) => s + (o.lineItems || []).reduce((a, li) => a + (Number(li.totalWeight) || 0), 0), 0), openOrderCount: openOrders.length,
     };
-  }, [custContracts, custInvoices, orders, names, contractStats]);
+  }, [activeContracts, custInvoices, orders, names, contractStats]);
 
   // ── Forecast tab ──
   const custForecasts = useMemo(() => customerForecasts.filter(f => f.type !== 'Budget' && (f.customerId === customer.id || names.has(norm(f.customerName)))), [customerForecasts, customer, names]);
@@ -155,14 +158,14 @@ export default function CustomerSummaryModal({ customer, contracts, invoices, or
   const custAgreements = useMemo(() => {
     const mergedAway = mergedAwayContractNumbers(contracts);
     return agreements
-      .filter(a => agreementIsForCustomer(a, customer))
+      .filter(a => agreementIsForCustomer(a, customer, undefined, customers))
       .sort((a, b) => (a.active === false ? 1 : 0) - (b.active === false ? 1 : 0) || (b.startDate || '').localeCompare(a.startDate || ''))
       .map(a => {
         const contracted = agreementContractedVolume(a.id, contracts, mergedAway);
         const cap = agreementCap(a);
         return { a, contracted, remaining: (a.originalVolume || 0) - contracted, left: cap > 0 ? cap - contracted : null, booked: contractsUnderAgreement(a.id, contracts) };
       });
-  }, [agreements, contracts, customer]);
+  }, [agreements, contracts, customer, customers]);
   const agreementSummary = useMemo(() => {
     const active = custAgreements.filter(x => x.a.active !== false);
     const sum = (f: (x: typeof active[number]) => number) => active.reduce((s, x) => s + f(x), 0);
@@ -175,7 +178,7 @@ export default function CustomerSummaryModal({ customer, contracts, invoices, or
 
   const TABS: { id: Tab; label: string; icon: React.ReactNode }[] = [
     { id: 'details', label: 'Customer Details', icon: <Building2 size={13} /> },
-    { id: 'contracts', label: `Contracts (${custContracts.length})`, icon: <FileText size={13} /> },
+    { id: 'contracts', label: `Contracts (${activeContracts.length})`, icon: <FileText size={13} /> },
     { id: 'agreements', label: `Agreements (${custAgreements.length})`, icon: <Handshake size={13} /> },
     { id: 'sales', label: 'Sales Data', icon: <BarChart3 size={13} /> },
     { id: 'forecast', label: 'Forecast', icon: <TrendingUp size={13} /> },
@@ -283,7 +286,7 @@ export default function CustomerSummaryModal({ customer, contracts, invoices, or
           {tab === 'contracts' && (
             <>
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                <Stat label="Active Contracts" value={String(contractSummary.activeCount)} sub={`${custContracts.length} total on file`} />
+                <Stat label="Active Contracts" value={String(contractSummary.activeCount)} sub={custContracts.length > activeContracts.length ? `${custContracts.length - activeContracts.length} inactive hidden` : undefined} />
                 <Stat label="Contracted Volume" value={`${fmt(contractSummary.volume)} MT`} sub="active contracts" />
                 <Stat label="Volume Taken" value={`${fmt(contractSummary.taken)} MT`} sub={contractSummary.volume ? `${Math.round(contractSummary.taken / contractSummary.volume * 100)}% of contracted` : undefined} />
                 <Stat label="Contract Balance" value={`${fmt(contractSummary.outstanding)} MT`} sub={`${fmt(contractSummary.onOrder)} MT on order`} />
@@ -293,7 +296,8 @@ export default function CustomerSummaryModal({ customer, contracts, invoices, or
                 <Stat label="Open Orders" value={String(contractSummary.openOrderCount)} sub={`${fmt(contractSummary.openOrderMt)} MT not yet billed`} />
               </div>
               <CustomerContractsTable
-                rows={custContracts.map(c => ({ contract: c, ...statOf(c) }))}
+                rows={activeContracts.map(c => ({ contract: c, ...statOf(c) }))}
+                emptyMessage="No active contracts for this customer."
                 label={label}
                 onOpenContract={onOpenContract}
               />
