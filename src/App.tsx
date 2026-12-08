@@ -32674,7 +32674,7 @@ export default function App() {
                     } }}
                     className="flex-1 py-4 bg-emerald-700 text-white font-bold text-xs uppercase hover:bg-emerald-800 transition-colors"
                   >
-                    {editingOrder ? 'Save Changes' : 'Create Order'}
+                    {editingOrder ? 'Save Changes' : 'Create Open Order'}
                   </button>
                   {!editingOrder && (
                     <button
