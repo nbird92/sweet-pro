@@ -4172,6 +4172,25 @@ export default function App() {
   const resolveByBol = (bol?: string) => resolveRecord({ bol });
   const resolveByPo = (po?: string) => resolveRecord({ po });
 
+  // Lot codes by canonical lot number (shipment Brix lookups).
+  const lotCodeByKey = useMemo(() => {
+    const m = new Map<string, LotCode>();
+    for (const lc of lotCodes) { const k = lotKey(lc.lotNumber); if (k && !m.has(k)) m.set(k, lc); }
+    return m;
+  }, [lotCodes]);
+  /** A shipment's lot codes: its own Lot Codes, else the lot found for its BOL /
+   *  PO (the same lot the schedule's Lot Number column shows). */
+  const shipmentLotNumbers = (s: Pick<Shipment, 'lotNumbers' | 'lotNumber' | 'bol' | 'po'>): string[] => {
+    const own = (s.lotNumbers && s.lotNumbers.length ? s.lotNumbers : (s.lotNumber ? [s.lotNumber] : [])).filter(Boolean);
+    if (own.length) return own;
+    return (resolveRecord({ bol: s.bol, po: s.po }).lotCode || '').split(/[,;]+/).map(x => x.trim()).filter(Boolean);
+  };
+  /** Brix of a shipment, read from its lot code(s) — each distinct value once. */
+  const shipmentBrix = (s: Pick<Shipment, 'lotNumbers' | 'lotNumber' | 'bol' | 'po'>): string => {
+    const vals = shipmentLotNumbers(s).map(l => String(lotCodeByKey.get(lotKey(l))?.brix ?? '').trim()).filter(Boolean);
+    return [...new Set(vals)].join(', ');
+  };
+
   // Ship-To for a shipment, from its order: matched by BOL (ignoring case and
   // spacing), else by PO number. Among several orders on one PO (blanket POs),
   // one that actually names a ship-to wins. Indexed once per data change.
@@ -15531,8 +15550,9 @@ export default function App() {
           { header: 'Trailer No.', key: 'trailerNo' },
           { header: 'Status', key: 'status' },
           { header: 'Lot Number', key: 'lotNumber' },
+          { header: 'Brix', key: 'brix' },
         ],
-        rows: locationShipments.map(sh => ({ ...sh, product: productToShortform(sh.product) })) as any[],
+        rows: locationShipments.map(sh => ({ ...sh, product: productToShortform(sh.product), brix: shipmentBrix(sh) })) as any[],
       }];
       return (
         <PageShell
@@ -15706,13 +15726,14 @@ export default function App() {
                                                     <th className="px-2 py-1 border-r border-[#141414]/5 min-w-[55px]">Out</th>
                                                     <th className="px-2 py-1 border-r border-[#141414]/5 min-w-[90px]">Status</th>
                                                     <th className="px-2 py-1 border-r border-[#141414]/5 min-w-[100px]">Lot Number</th>
+                                                    <th className="px-2 py-1 border-r border-[#141414]/5 min-w-[55px]" title="From the shipment's lot code">Brix</th>
                                                     <th className="px-2 py-1 min-w-[70px]">Actions</th>
                                                   </tr>
                                                 </thead>
                                                 <tbody>
                                                   {!showEmptyScheduleSlots && !searchingSchedule && shipmentCount === 0 && (
                                                     <tr className="border-b border-[#141414]/5">
-                                                      <td colSpan={17} className="px-2 py-1.5 text-[10px] italic opacity-40">No shipments booked — empty time slots are hidden.</td>
+                                                      <td colSpan={18} className="px-2 py-1.5 text-[10px] italic opacity-40">No shipments booked — empty time slots are hidden.</td>
                                                     </tr>
                                                   )}
                                                   {/* All time slots: standard + non-standard imported times, sorted chronologically */}
@@ -15729,7 +15750,7 @@ export default function App() {
                                                       return (
                                                         <tr key={slot} className="group hover:bg-[#F5F5F5] transition-colors border-b border-[#141414]/5">
                                                           <td className="px-2 py-1 text-[10px] font-mono border-r border-[#141414]/5 opacity-40" title={`${slot} local`}>{apptTimeLabel(dateStr, slot, locationName)}</td>
-                                                          <td colSpan={15} className="px-2 py-1 text-[10px] italic opacity-20">—</td>
+                                                          <td colSpan={16} className="px-2 py-1 text-[10px] italic opacity-20">—</td>
                                                           <td className="px-1 py-0.5">
                                                             <button onClick={() => {
                                                                 setShipmentCreationData({ location: locationName as 'Hamilton' | 'Vancouver', date: dateStr, time: slot, bay, carrier: '', orderId: '' });
@@ -15770,6 +15791,7 @@ export default function App() {
                                                           </select>
                                                         </td>
                                                         <td className="px-2 py-1 text-[10px] border-r border-[#141414]/5" title={(s.lotNumbers || (s.lotNumber ? [s.lotNumber] : [])).join(', ') || ''}>{(s.lotNumbers || (s.lotNumber ? [s.lotNumber] : [])).join(', ') || sRes.lotCode || '—'}</td>
+                                                        <td className="px-2 py-1 text-[10px] border-r border-[#141414]/5 font-mono">{shipmentBrix(s) || '—'}</td>
                                                         <td className="px-1 py-0.5" onClick={(e) => e.stopPropagation()}>
                                                           {/* No "Add Shipment" here — the slot is taken; adding is only
                                                               offered on rows whose appointment time is still available. */}
@@ -27431,16 +27453,11 @@ export default function App() {
                         />
                       </div>
                       <div className="space-y-1">
-                        <label className="text-[10px] uppercase font-bold opacity-60">Origin of Goods</label>
-                        <div className="bg-[#F5F5F5] border border-[#141414]/20 p-2 text-sm min-h-[38px]">
+                        <label className="text-[10px] uppercase font-bold opacity-60">Brix</label>
+                        <div className="bg-[#F5F5F5] border border-[#141414]/20 p-2 text-sm min-h-[38px] font-mono" title="Read from the shipment's lot code(s). Change it on the lot code.">
                           {(() => {
-                            const nums = editingShipment.lotNumbers || (editingShipment.lotNumber ? [editingShipment.lotNumber] : []);
-                            const origins = nums.map(ln => {
-                              const lc = lotCodes.find(l => sameLotCode(l.lotNumber, ln));
-                              return lc?.countryOfOrigin || '';
-                            }).filter(Boolean);
-                            const unique = [...new Set(origins)];
-                            return unique.length > 0 ? unique.join(', ') : <span className="opacity-40">Auto-populated from lot codes</span>;
+                            const brix = shipmentBrix(editingShipment);
+                            return brix || <span className="opacity-40 font-sans">Auto-populated from lot codes</span>;
                           })()}
                         </div>
                       </div>
