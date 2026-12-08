@@ -475,7 +475,9 @@ export interface Agreement {
   maxVolume?: number;
   products?: AgreementProduct[];
   notes?: string;
-  /** Defaults to true. Inactive agreements can't be picked on the Customer Quote. */
+  /** Active box on the agreement menu (defaults to true). Inactive agreements
+   *  aren't offered on the Customer Quote (or Edit Contract) and take no
+   *  contracts automatically; contracts booked under one keep it. */
   active?: boolean;
   createdAt?: string;
   createdBy?: string;

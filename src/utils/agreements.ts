@@ -144,7 +144,9 @@ function autoAgreementPicker(agreements: Agreement[], customers: Customer[]): (c
     if (cu.customerNumber) byNum.set(normName(cu.customerNumber), cu);
     for (const n of [cu.name, ...itasNamesOf(cu)]) { const k = normName(n); if (k && !byName.has(k)) byName.set(k, cu); }
   }
-  const info = agreements.map(a => ({ a, gid: agreementGroupId(a, customers), s: (a.startDate || '').slice(0, 10), e: (a.endDate || '').slice(0, 10) }));
+  // Inactive agreements take no contracts automatically.
+  const info = agreements.filter(a => a.active !== false)
+    .map(a => ({ a, gid: agreementGroupId(a, customers), s: (a.startDate || '').slice(0, 10), e: (a.endDate || '').slice(0, 10) }));
   return (c: Contract) => {
     if (!info.length) return undefined;
     const cust = byId.get(c.customerNumber || '') || byNum.get(normName(c.customerNumber)) || byName.get(normName(c.customerName));
@@ -156,9 +158,8 @@ function autoAgreementPicker(agreements: Agreement[], customers: Customer[]): (c
         || (!a.customerGroupId && !!name && !!a.customerName && normName(a.customerName) === name);
       return covers && (!d || ((!s || d >= s) && (!e || d <= e)));
     });
-    // Active agreements first, then dated ones, then the latest start.
-    fits.sort((x, y) => (x.a.active === false ? 1 : 0) - (y.a.active === false ? 1 : 0)
-      || ((y.s || y.e) ? 1 : 0) - ((x.s || x.e) ? 1 : 0)
+    // Dated agreements first, then the latest start.
+    fits.sort((x, y) => ((y.s || y.e) ? 1 : 0) - ((x.s || x.e) ? 1 : 0)
       || y.s.localeCompare(x.s)
       || (x.a.agreementNumber || '').localeCompare(y.a.agreementNumber || '', undefined, { numeric: true }));
     return fits[0]?.a;
@@ -167,9 +168,9 @@ function autoAgreementPicker(agreements: Agreement[], customers: Customer[]): (c
 
 /** Contracts as the agreements count them. A contract with an agreement number
  *  stays on that agreement. An ACTIVE contract without one joins automatically
- *  the agreement of its customer's customer group whose period (Start–End; a
- *  blank date leaves that end open) holds the contract's start date —
- *  preferring an active agreement, then a dated one, then the latest start.
+ *  the ACTIVE agreement of its customer's customer group whose period
+ *  (Start–End; a blank date leaves that end open) holds the contract's start
+ *  date — preferring a dated agreement, then the latest start.
  *  Those come back with that agreementId / agreementNumber and
  *  `agreementAuto: true`. VIEW-ONLY: read volumes and lists from these, never
  *  save them (they'd write the agreement onto the contract). */

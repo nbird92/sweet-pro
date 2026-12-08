@@ -13037,7 +13037,7 @@ export default function App() {
     if (!quoteAgreementId) return;
     const a = agreements.find(x => x.id === quoteAgreementId);
     const cust = customers.find(c => c.name === customer);
-    if (!a || !agreementIsForCustomer(a, cust, customer, customers)) setQuoteAgreementId('');
+    if (!a || a.active === false || !agreementIsForCustomer(a, cust, customer, customers)) setQuoteAgreementId('');
   }, [customer, agreements, customers, quoteAgreementId]);
 
   const userDefaultLocationApplied = useRef(false);
@@ -14311,6 +14311,7 @@ export default function App() {
     if (quoteAgreementId) {
       const a = agreements.find(x => x.id === quoteAgreementId);
       if (!a) return 'The agreement picked on this quote no longer exists. Pick another agreement (or none), then create the contract.';
+      if (a.active === false) return `Agreement ${a.agreementNumber} is inactive. Pick an active agreement (or none), then create the contract.`;
       const probe = { id: '__new-contract__', contractNumber: '', agreementId: a.id, contractVolume: Number(config.volumeMt) || 0 } as Contract;
       const over = agreementCapBlocker(contracts, [...contracts, probe]);
       if (over) return over;
@@ -21229,11 +21230,10 @@ export default function App() {
                   <select
                     value={quoteAgreementId}
                     onChange={(e) => applyQuoteAgreement(e.target.value)}
-                    disabled={!customer || (!custAgreements.length && !sel)}
+                    disabled={!customer || !custAgreements.length}
                     className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:outline-none focus:ring-2 focus:ring-[#141414]/10 disabled:opacity-60"
                   >
-                    <option value="">{!customer ? 'Select a customer first' : custAgreements.length ? 'No agreement' : 'No agreements for this customer'}</option>
-                    {sel && !custAgreements.includes(sel) && <option value={sel.id}>{sel.agreementNumber} (inactive)</option>}
+                    <option value="">{!customer ? 'Select a customer first' : custAgreements.length ? 'No agreement' : 'No active agreements for this customer'}</option>
                     {custAgreements.map(a => {
                       const l = left(a);
                       return (
@@ -28546,7 +28546,13 @@ export default function App() {
               <div className="p-6 space-y-4">
                 <div className="grid grid-cols-2 gap-6">
                   <div className="space-y-1">
-                    <label className="text-[10px] uppercase font-bold opacity-50">Agreement Number</label>
+                    <div className="flex items-center justify-between gap-3">
+                      <label className="text-[10px] uppercase font-bold opacity-50">Agreement Number</label>
+                      <label className="flex items-center gap-2 text-[10px] uppercase font-bold tracking-widest cursor-pointer select-none" title="Untick to inactivate: it's no longer offered on the Customer Quote or Edit Contract and takes no contracts automatically. Contracts booked under it keep it.">
+                        <input type="checkbox" checked={ea.active !== false} onChange={(e) => set({ active: e.target.checked })} className="w-4 h-4 accent-[#141414]" />
+                        Active
+                      </label>
+                    </div>
                     <input type="text" value={ea.agreementNumber} onChange={(e) => set({ agreementNumber: e.target.value })} placeholder="e.g. AGR-00001" className={`${field} placeholder:text-gray-400 placeholder:italic`} />
                   </div>
                   <div className="space-y-1">
