@@ -516,6 +516,9 @@ export interface Shipment {
   notes?: string;
   color?: string;
   scaledQty?: number;
+  /** Truck weights off the scale ticket (entered / imported as-is). */
+  tareWeight?: number;
+  grossWeight?: number;
   trailerNo?: string;
   colour?: string;
   lotNumber?: string;

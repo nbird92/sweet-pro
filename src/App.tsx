@@ -5290,6 +5290,8 @@ export default function App() {
             notes: entry.notes || '',
             color: entry.color || '',
             scaledQty: parseFloat(entry.scaledqty || entry.scaledQty) || undefined,
+            tareWeight: parseFloat(entry.tareweight || entry['tare weight'] || entry.tare) || undefined,
+            grossWeight: parseFloat(entry.grossweight || entry['gross weight'] || entry.gross) || undefined,
             trailerNo: entry.trailerno || entry.trailerNo || '',
             colour: entry.colour || '',
             lotNumber: entry.lotnumber || entry.lotNumber || '',
@@ -5366,6 +5368,8 @@ export default function App() {
                   notes: s.notes || ex.notes,
                   color: s.color || ex.color,
                   scaledQty: s.scaledQty || ex.scaledQty,
+                  tareWeight: s.tareWeight || ex.tareWeight,
+                  grossWeight: s.grossWeight || ex.grossWeight,
                   trailerNo: s.trailerNo || ex.trailerNo,
                   lotNumber: s.lotNumber || ex.lotNumber,
                   lotNumbers: (s.lotNumbers && s.lotNumbers.length > 0) ? s.lotNumbers : ex.lotNumbers,
@@ -15477,6 +15481,14 @@ export default function App() {
       const locDuration = locationObj?.appointmentDuration || 30;
       const locationTimeSlots = generateTimeSlots(locStartTime, locEndTime, locDuration);
 
+      // Grid columns: moved (Columns menu arrows or drag a header) and hidden
+      // per user, saved like every other table's layout. Actions stays last.
+      const SCHEDULE_COLUMN_LABELS: Record<string, string> = { time: 'Time', deliveryDate: 'Delivery Date', customer: 'Customer', shipTo: 'Ship To', product: 'Product', po: 'PO', bol: 'BOL', qty: 'Order QTY', scaledQty: 'Scaled Qty (MT)', tareWeight: 'Tare Weight', grossWeight: 'Gross Weight', carrier: 'Carrier', trailerNo: 'Trailer No', arrive: 'Arrive', start: 'Start', out: 'Out', status: 'Status', lotNumber: 'Lot Number', brix: 'Brix' };
+      const SCHEDULE_COLUMN_WIDTH: Record<string, string> = { time: 'min-w-[60px]', deliveryDate: 'min-w-[100px]', customer: 'min-w-[130px]', shipTo: 'min-w-[130px]', product: 'min-w-[130px]', po: 'min-w-[80px]', bol: 'min-w-[80px]', qty: 'min-w-[75px]', scaledQty: 'min-w-[95px]', tareWeight: 'min-w-[85px]', grossWeight: 'min-w-[85px]', carrier: 'min-w-[110px]', trailerNo: 'min-w-[90px]', arrive: 'min-w-[65px]', start: 'min-w-[60px]', out: 'min-w-[55px]', status: 'min-w-[90px]', lotNumber: 'min-w-[100px]', brix: 'min-w-[55px]' };
+      const schedCols = makeColumnLayout('shipment-schedule', Object.keys(SCHEDULE_COLUMN_LABELS), columnOrderStore, columnVisibilityStore);
+      const SCHED_COL_DRAG = 'application/x-sched-col';
+      const fmtWeight = (v?: number) => (typeof v === 'number' && v > 0 ? v.toLocaleString(undefined, { maximumFractionDigits: 2 }) : '—');
+
       const scheduleQ = scheduleSearch.trim().toLowerCase();
       const searchingSchedule = scheduleQ.length > 0;
       const filteredShipments = locationShipments.filter(s => {
@@ -15527,7 +15539,7 @@ export default function App() {
         return expandedRows.has(week);
       };
 
-      const shipmentCsvHeaders = ['id', 'date', 'deliveryDate', 'time', 'bay', 'customer', 'product', 'contractNumber', 'po', 'bol', 'qty', 'scaledQty', 'carrier', 'trailerNo', 'colour', 'status', 'lotNumber', 'location'];
+      const shipmentCsvHeaders = ['id', 'date', 'deliveryDate', 'time', 'bay', 'customer', 'product', 'contractNumber', 'po', 'bol', 'qty', 'scaledQty', 'tareWeight', 'grossWeight', 'carrier', 'trailerNo', 'colour', 'status', 'lotNumber', 'location'];
       const shipmentExportSheets = (): SheetSpec[] => [{
         sheetName: `${locationName} Schedule`,
         title: `${locationName} Shipment Schedule`,
@@ -15546,6 +15558,8 @@ export default function App() {
           { header: 'BOL', key: 'bol' },
           { header: 'Order Qty (MT)', key: 'qty', format: 'number' },
           { header: 'Scaled Qty', key: 'scaledQty', format: 'number' },
+          { header: 'Tare Weight', key: 'tareWeight', format: 'number' },
+          { header: 'Gross Weight', key: 'grossWeight', format: 'number' },
           { header: 'Carrier', key: 'carrier' },
           { header: 'Trailer No.', key: 'trailerNo' },
           { header: 'Status', key: 'status' },
@@ -15561,6 +15575,7 @@ export default function App() {
             count={filteredShipments.length}
             exportSheets={shipmentExportSheets}
             exportFileName={`${locationName}_Shipments`}
+            toolbarRight={<ColumnsMenu layout={schedCols} labels={SCHEDULE_COLUMN_LABELS} />}
             search={{ value: scheduleSearch, onChange: setScheduleSearch, placeholder: 'Search customer, product, PO, BOL, carrier, trailer, lot…' }}
             filters={<>
               <ToolbarSelect label="Location" value={scheduleLocation} onChange={setScheduleLocation}
@@ -15710,30 +15725,24 @@ export default function App() {
                                               <table className="text-left border-collapse min-w-[1400px]">
                                                 <thead>
                                                   <tr className="bg-white text-[9px] uppercase font-bold border-b border-[#141414]/10">
-                                                    <th className="px-2 py-1 border-r border-[#141414]/5 min-w-[60px]">Time</th>
-                                                    <th className="px-2 py-1 border-r border-[#141414]/5 min-w-[100px]">Delivery Date</th>
-                                                    <th className="px-2 py-1 border-r border-[#141414]/5 min-w-[130px]">Customer</th>
-                                                    <th className="px-2 py-1 border-r border-[#141414]/5 min-w-[130px]">Ship To</th>
-                                                    <th className="px-2 py-1 border-r border-[#141414]/5 min-w-[130px]">Product</th>
-                                                    <th className="px-2 py-1 border-r border-[#141414]/5 min-w-[80px]">PO</th>
-                                                    <th className="px-2 py-1 border-r border-[#141414]/5 min-w-[80px]">BOL</th>
-                                                    <th className="px-2 py-1 border-r border-[#141414]/5 min-w-[75px]">Order QTY</th>
-                                                    <th className="px-2 py-1 border-r border-[#141414]/5 min-w-[95px]">Scaled Qty (MT)</th>
-                                                    <th className="px-2 py-1 border-r border-[#141414]/5 min-w-[110px]">Carrier</th>
-                                                    <th className="px-2 py-1 border-r border-[#141414]/5 min-w-[90px]">Trailer No</th>
-                                                    <th className="px-2 py-1 border-r border-[#141414]/5 min-w-[65px]">Arrive</th>
-                                                    <th className="px-2 py-1 border-r border-[#141414]/5 min-w-[60px]">Start</th>
-                                                    <th className="px-2 py-1 border-r border-[#141414]/5 min-w-[55px]">Out</th>
-                                                    <th className="px-2 py-1 border-r border-[#141414]/5 min-w-[90px]">Status</th>
-                                                    <th className="px-2 py-1 border-r border-[#141414]/5 min-w-[100px]">Lot Number</th>
-                                                    <th className="px-2 py-1 border-r border-[#141414]/5 min-w-[55px]" title="From the shipment's lot code">Brix</th>
+                                                    {schedCols.shown.map(k => (
+                                                      <th key={k} draggable
+                                                        onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData(SCHED_COL_DRAG, k); } catch { /* ignore */ } }}
+                                                        onDragOver={(e) => { if (!e.dataTransfer.types.includes(SCHED_COL_DRAG)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'move'; e.currentTarget.style.background = 'rgba(20,20,20,0.08)'; }}
+                                                        onDragLeave={(e) => { e.currentTarget.style.background = ''; }}
+                                                        onDrop={(e) => { e.preventDefault(); e.currentTarget.style.background = ''; const from = e.dataTransfer.getData(SCHED_COL_DRAG); if (from && from !== k) schedCols.place(from, k); }}
+                                                        title={k === 'brix' ? "From the shipment's lot code · drag to move" : 'Drag to move · Columns menu to show / hide'}
+                                                        className={`px-2 py-1 border-r border-[#141414]/5 cursor-grab select-none ${SCHEDULE_COLUMN_WIDTH[k] || ''}`}>
+                                                        {SCHEDULE_COLUMN_LABELS[k]}
+                                                      </th>
+                                                    ))}
                                                     <th className="px-2 py-1 min-w-[70px]">Actions</th>
                                                   </tr>
                                                 </thead>
                                                 <tbody>
                                                   {!showEmptyScheduleSlots && !searchingSchedule && shipmentCount === 0 && (
                                                     <tr className="border-b border-[#141414]/5">
-                                                      <td colSpan={18} className="px-2 py-1.5 text-[10px] italic opacity-40">No shipments booked — empty time slots are hidden.</td>
+                                                      <td colSpan={schedCols.shown.length + 1} className="px-2 py-1.5 text-[10px] italic opacity-40">No shipments booked — empty time slots are hidden.</td>
                                                     </tr>
                                                   )}
                                                   {/* All time slots: standard + non-standard imported times, sorted chronologically */}
@@ -15749,8 +15758,9 @@ export default function App() {
                                                     if (shipments.length === 0) {
                                                       return (
                                                         <tr key={slot} className="group hover:bg-[#F5F5F5] transition-colors border-b border-[#141414]/5">
-                                                          <td className="px-2 py-1 text-[10px] font-mono border-r border-[#141414]/5 opacity-40" title={`${slot} local`}>{apptTimeLabel(dateStr, slot, locationName)}</td>
-                                                          <td colSpan={16} className="px-2 py-1 text-[10px] italic opacity-20">—</td>
+                                                          {schedCols.shown.map(k => k === 'time'
+                                                            ? <td key={k} className="px-2 py-1 text-[10px] font-mono border-r border-[#141414]/5 opacity-40" title={`${slot} local`}>{apptTimeLabel(dateStr, slot, locationName)}</td>
+                                                            : <td key={k} className="px-2 py-1 border-r border-[#141414]/5" />)}
                                                           <td className="px-1 py-0.5">
                                                             <button onClick={() => {
                                                                 setShipmentCreationData({ location: locationName as 'Hamilton' | 'Vancouver', date: dateStr, time: slot, bay, carrier: '', orderId: '' });
@@ -15768,30 +15778,73 @@ export default function App() {
                                                     const s = shipments[0];
                                                     // Unified resolver: fill blank display cells from the same BOL/PO's order/invoice/lot-code record.
                                                     const sRes = resolveRecord({ bol: s.bol, po: s.po });
+                                                    const cells: Record<string, React.ReactNode> = {
+                                                      time: (
+                                                      <td key="time" className={`px-2 py-1 text-[10px] font-mono font-bold border-r border-[#141414]/5 ${!isStandardSlot ? 'text-amber-700' : ''}`} title={`${slot} local`}>{apptTimeLabel(dateStr, slot, locationName)}</td>
+                                                      ),
+                                                      deliveryDate: (
+                                                      <td key="deliveryDate" className="px-2 py-1 text-[10px] border-r border-[#141414]/5">{s.deliveryDate || '—'}</td>
+                                                      ),
+                                                      customer: (
+                                                      <td key="customer" className="px-2 py-1 text-[10px] border-r border-[#141414]/5 font-black">{s.customer || sRes.customer || '—'}</td>
+                                                      ),
+                                                      shipTo: (
+                                                      <td key="shipTo" className="px-2 py-1 text-[10px] border-r border-[#141414]/5">{transferForShipment(s)?.to || shipToForShipment({ bol: s.bol || sRes.bolNumber, po: s.po || sRes.po }) || '—'}</td>
+                                                      ),
+                                                      product: (
+                                                      <td key="product" className={`px-2 py-1 text-[10px] border-r border-[#141414]/5 ${!productMatchesCurrentSku(s.product) ? 'bg-red-50 text-red-700 font-bold' : ''}`} title={!productMatchesCurrentSku(s.product) ? `No matching product in catalog: ${s.product}` : ''}>{productToShortform(s.product || sRes.product)}{!productMatchesCurrentSku(s.product) && <span className="ml-1" title="No matching SKU">⚠️</span>}</td>
+                                                      ),
+                                                      po: (
+                                                      <td key="po" className="px-2 py-1 text-[10px] border-r border-[#141414]/5">{s.po || sRes.po || '—'}</td>
+                                                      ),
+                                                      bol: (
+                                                      <td key="bol" className="px-2 py-1 text-[10px] border-r border-[#141414]/5 font-mono">{s.bol || sRes.bolNumber || '—'}</td>
+                                                      ),
+                                                      qty: (
+                                                      <td key="qty" className="px-2 py-1 text-[10px] border-r border-[#141414]/5">{s.qty}</td>
+                                                      ),
+                                                      scaledQty: (
+                                                      <td key="scaledQty" className="px-2 py-1 text-[10px] border-r border-[#141414]/5 font-mono">{typeof s.scaledQty === 'number' && s.scaledQty > 0 ? s.scaledQty.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—'}</td>
+                                                      ),
+                                                      tareWeight: (
+                                                        <td key="tareWeight" className="px-2 py-1 text-[10px] border-r border-[#141414]/5 font-mono">{fmtWeight(s.tareWeight)}</td>
+                                                      ),
+                                                      grossWeight: (
+                                                        <td key="grossWeight" className="px-2 py-1 text-[10px] border-r border-[#141414]/5 font-mono">{fmtWeight(s.grossWeight)}</td>
+                                                      ),
+                                                      carrier: (
+                                                      <td key="carrier" className="px-2 py-1 text-[10px] border-r border-[#141414]/5">{s.carrier || sRes.carrier || '—'}</td>
+                                                      ),
+                                                      trailerNo: (
+                                                      <td key="trailerNo" className="px-2 py-1 text-[10px] border-r border-[#141414]/5">{s.trailerNo || sRes.trailerNo || '—'}</td>
+                                                      ),
+                                                      arrive: (
+                                                      <td key="arrive" className="px-2 py-1 text-[10px] border-r border-[#141414]/5">{s.arrive}</td>
+                                                      ),
+                                                      start: (
+                                                      <td key="start" className="px-2 py-1 text-[10px] border-r border-[#141414]/5">{s.start}</td>
+                                                      ),
+                                                      out: (
+                                                      <td key="out" className="px-2 py-1 text-[10px] border-r border-[#141414]/5">{s.out}</td>
+                                                      ),
+                                                      status: (
+                                                      <td key="status" className="px-2 py-1 text-[10px] border-r border-[#141414]/5" onClick={(e) => e.stopPropagation()}>
+                                                        <select value={s.status} onChange={(e) => updateShipmentStatus(s.id, e.target.value)}
+                                                          className={`px-1 py-0 rounded-full font-bold uppercase text-[7px] focus:outline-none cursor-pointer ${(s.status || '').toLowerCase().includes('confirmed') ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-700'}`}>
+                                                          <option value="Scheduled">Scheduled</option><option value="Confirmed">Confirmed</option><option value="In Progress">In Progress</option><option value="Completed">Completed</option><option value="Cancelled">Cancelled</option>
+                                                        </select>
+                                                      </td>
+                                                      ),
+                                                      lotNumber: (
+                                                      <td key="lotNumber" className="px-2 py-1 text-[10px] border-r border-[#141414]/5" title={(s.lotNumbers || (s.lotNumber ? [s.lotNumber] : [])).join(', ') || ''}>{(s.lotNumbers || (s.lotNumber ? [s.lotNumber] : [])).join(', ') || sRes.lotCode || '—'}</td>
+                                                      ),
+                                                      brix: (
+                                                      <td key="brix" className="px-2 py-1 text-[10px] border-r border-[#141414]/5 font-mono">{shipmentBrix(s) || '—'}</td>
+                                                      ),
+                                                    };
                                                     return (
                                                       <tr key={s.id} className={`transition-colors border-b border-[#141414]/5 cursor-pointer ${(s.status || '').toLowerCase() === 'in progress' ? 'bg-yellow-50 hover:bg-yellow-100' : !isStandardSlot ? 'hover:bg-amber-50 bg-amber-50/50' : 'hover:bg-[#F5F5F5]'}`} onClick={() => setEditingShipment(s)}>
-                                                        <td className={`px-2 py-1 text-[10px] font-mono font-bold border-r border-[#141414]/5 ${!isStandardSlot ? 'text-amber-700' : ''}`} title={`${slot} local`}>{apptTimeLabel(dateStr, slot, locationName)}</td>
-                                                        <td className="px-2 py-1 text-[10px] border-r border-[#141414]/5">{s.deliveryDate || '—'}</td>
-                                                        <td className="px-2 py-1 text-[10px] border-r border-[#141414]/5 font-black">{s.customer || sRes.customer || '—'}</td>
-                                                        <td className="px-2 py-1 text-[10px] border-r border-[#141414]/5">{transferForShipment(s)?.to || shipToForShipment({ bol: s.bol || sRes.bolNumber, po: s.po || sRes.po }) || '—'}</td>
-                                                        <td className={`px-2 py-1 text-[10px] border-r border-[#141414]/5 ${!productMatchesCurrentSku(s.product) ? 'bg-red-50 text-red-700 font-bold' : ''}`} title={!productMatchesCurrentSku(s.product) ? `No matching product in catalog: ${s.product}` : ''}>{productToShortform(s.product || sRes.product)}{!productMatchesCurrentSku(s.product) && <span className="ml-1" title="No matching SKU">⚠️</span>}</td>
-                                                        <td className="px-2 py-1 text-[10px] border-r border-[#141414]/5">{s.po || sRes.po || '—'}</td>
-                                                        <td className="px-2 py-1 text-[10px] border-r border-[#141414]/5 font-mono">{s.bol || sRes.bolNumber || '—'}</td>
-                                                        <td className="px-2 py-1 text-[10px] border-r border-[#141414]/5">{s.qty}</td>
-                                                        <td className="px-2 py-1 text-[10px] border-r border-[#141414]/5 font-mono">{typeof s.scaledQty === 'number' && s.scaledQty > 0 ? s.scaledQty.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—'}</td>
-                                                        <td className="px-2 py-1 text-[10px] border-r border-[#141414]/5">{s.carrier || sRes.carrier || '—'}</td>
-                                                        <td className="px-2 py-1 text-[10px] border-r border-[#141414]/5">{s.trailerNo || sRes.trailerNo || '—'}</td>
-                                                        <td className="px-2 py-1 text-[10px] border-r border-[#141414]/5">{s.arrive}</td>
-                                                        <td className="px-2 py-1 text-[10px] border-r border-[#141414]/5">{s.start}</td>
-                                                        <td className="px-2 py-1 text-[10px] border-r border-[#141414]/5">{s.out}</td>
-                                                        <td className="px-2 py-1 text-[10px] border-r border-[#141414]/5" onClick={(e) => e.stopPropagation()}>
-                                                          <select value={s.status} onChange={(e) => updateShipmentStatus(s.id, e.target.value)}
-                                                            className={`px-1 py-0 rounded-full font-bold uppercase text-[7px] focus:outline-none cursor-pointer ${(s.status || '').toLowerCase().includes('confirmed') ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-700'}`}>
-                                                            <option value="Scheduled">Scheduled</option><option value="Confirmed">Confirmed</option><option value="In Progress">In Progress</option><option value="Completed">Completed</option><option value="Cancelled">Cancelled</option>
-                                                          </select>
-                                                        </td>
-                                                        <td className="px-2 py-1 text-[10px] border-r border-[#141414]/5" title={(s.lotNumbers || (s.lotNumber ? [s.lotNumber] : [])).join(', ') || ''}>{(s.lotNumbers || (s.lotNumber ? [s.lotNumber] : [])).join(', ') || sRes.lotCode || '—'}</td>
-                                                        <td className="px-2 py-1 text-[10px] border-r border-[#141414]/5 font-mono">{shipmentBrix(s) || '—'}</td>
+                                                        {schedCols.shown.map(k => <React.Fragment key={k}>{cells[k]}</React.Fragment>)}
                                                         <td className="px-1 py-0.5" onClick={(e) => e.stopPropagation()}>
                                                           {/* No "Add Shipment" here — the slot is taken; adding is only
                                                               offered on rows whose appointment time is still available. */}
@@ -27440,6 +27493,28 @@ export default function App() {
                           onBlur={(e) => { const v = parseFloat(e.target.value); if (v > 0) setEditingShipment({ ...editingShipment, scaledQty: Math.round(v * 100) / 100 }); }}
                           className="w-full bg-[#F5F5F5] border border-[#141414] p-2 text-sm focus:outline-none"
                           placeholder="Scaled quantity"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[10px] uppercase font-bold opacity-60">Tare Weight</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={editingShipment.tareWeight ?? ''}
+                          onChange={(e) => setEditingShipment({...editingShipment, tareWeight: parseFloat(e.target.value) || undefined})}
+                          className="w-full bg-[#F5F5F5] border border-[#141414] p-2 text-sm focus:outline-none"
+                          placeholder="Empty truck weight"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[10px] uppercase font-bold opacity-60">Gross Weight</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={editingShipment.grossWeight ?? ''}
+                          onChange={(e) => setEditingShipment({...editingShipment, grossWeight: parseFloat(e.target.value) || undefined})}
+                          className="w-full bg-[#F5F5F5] border border-[#141414] p-2 text-sm focus:outline-none"
+                          placeholder="Loaded truck weight"
                         />
                       </div>
                       <div className="space-y-1">

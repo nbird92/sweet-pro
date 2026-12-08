@@ -24,6 +24,9 @@ export interface ColumnLayout {
   hidden: Set<string>;
   toggle: (key: string) => void;
   move: (key: string, delta: number) => void;
+  /** Drag-and-drop: move `key` into `targetKey`'s place (after it when
+   *  dragged rightwards, before it when dragged leftwards). */
+  place: (key: string, targetKey: string) => void;
   reset: () => void;
 }
 
@@ -79,6 +82,14 @@ function buildLayout(
       const i = keys.indexOf(key), j = i + delta;
       if (i < 0 || j < 0 || j >= keys.length) return;
       [keys[i], keys[j]] = [keys[j], keys[i]];
+      setOrder(keys);
+    },
+    place: (key, targetKey) => {
+      const i = ordered.indexOf(key), j = ordered.indexOf(targetKey);
+      if (i < 0 || j < 0 || i === j) return;
+      const keys = ordered.filter(k => k !== key);
+      const t = keys.indexOf(targetKey);
+      keys.splice(i < j ? t + 1 : t, 0, key);
       setOrder(keys);
     },
     reset: () => { setOrder([]); setHidden([]); },
