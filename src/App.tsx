@@ -116,6 +116,7 @@ import {
 import { poKey, samePoNumber } from './utils/poNumber';
 import { bolKeyOf, buildMergedInvoice, invoiceBolKeys, invoiceSheetBol, invoicesShareLoad, nextUniqueBol, planDuplicateBolFix, type DuplicateBolGroup } from './utils/invoiceBol';
 import { sameLotCode, cleanLotCode, cleanLotCodeList, dedupeLotCodes, lotKey } from './utils/lotCode';
+import { scaledMtFromWeights } from './utils/truckWeights';
 const SalesForecastPage = lazy(() => import('./components/SalesForecastPage'));
 const HamiltonScheduleSyncModal = lazy(() => import('./components/HamiltonScheduleSyncModal'));
 const ReportsPage = lazy(() => import('./components/ReportsPage'));
@@ -4185,6 +4186,17 @@ export default function App() {
     if (own.length) return own;
     return (resolveRecord({ bol: s.bol, po: s.po }).lotCode || '').split(/[,;]+/).map(x => x.trim()).filter(Boolean);
   };
+  /** Set a shipment's Tare / Gross Weight. With BOTH recorded, Scaled Qty (MT)
+   *  becomes Gross − Tare; otherwise a Scaled Qty that was the weights' figure is
+   *  cleared (left blank), and one entered or imported by hand is kept. */
+  const withTruckWeights = (sh: Shipment, patch: Pick<Partial<Shipment>, 'grossWeight' | 'tareWeight'>): Shipment => {
+    const next: Shipment = { ...sh, ...patch };
+    const before = scaledMtFromWeights(sh.grossWeight, sh.tareWeight);
+    const after = scaledMtFromWeights(next.grossWeight, next.tareWeight);
+    if (after !== undefined) next.scaledQty = after;
+    else if (before !== undefined && sh.scaledQty === before) next.scaledQty = undefined;
+    return next;
+  };
   /** Brix of a shipment, read from its lot code(s) — each distinct value once. */
   const shipmentBrix = (s: Pick<Shipment, 'lotNumbers' | 'lotNumber' | 'bol' | 'po'>): string => {
     const vals = shipmentLotNumbers(s).map(l => String(lotCodeByKey.get(lotKey(l))?.brix ?? '').trim()).filter(Boolean);
@@ -5343,7 +5355,9 @@ export default function App() {
             status: entry.status || 'Confirmed',
             notes: entry.notes || '',
             color: entry.color || '',
-            scaledQty: parseFloat(entry.scaledqty || entry.scaledQty) || undefined,
+            // Both truck weights → Scaled Qty (MT) is Gross − Tare.
+            scaledQty: scaledMtFromWeights(parseFloat(entry.grossweight || entry['gross weight'] || entry.gross) || undefined, parseFloat(entry.tareweight || entry['tare weight'] || entry.tare) || undefined)
+              ?? (parseFloat(entry.scaledqty || entry.scaledQty) || undefined),
             tareWeight: parseFloat(entry.tareweight || entry['tare weight'] || entry.tare) || undefined,
             grossWeight: parseFloat(entry.grossweight || entry['gross weight'] || entry.gross) || undefined,
             trailerNo: entry.trailerno || entry.trailerNo || '',
@@ -5430,6 +5444,12 @@ export default function App() {
                   deliveryDate: s.deliveryDate || ex.deliveryDate || ord?.deliveryDate || '',
                   location: s.location || ex.location,
                 };
+                // Both truck weights (after the merge) → Scaled Qty (MT) is Gross − Tare.
+                {
+                  const m = working[existingIdx];
+                  const auto = scaledMtFromWeights(m.grossWeight, m.tareWeight);
+                  if (auto !== undefined) working[existingIdx] = { ...m, scaledQty: auto };
+                }
                 updatedCount++;
                 continue;
               }
@@ -27616,6 +27636,9 @@ export default function App() {
                       </div>
                       <div className="space-y-1">
                         <label className="text-[10px] uppercase font-bold opacity-60">Scaled Qty (MT)</label>
+                        {scaledMtFromWeights(editingShipment.grossWeight, editingShipment.tareWeight) !== undefined && (
+                          <span className="ml-2 text-[9px] uppercase font-bold opacity-40" title="Filled from the truck weights: Gross Weight − Tare Weight">= Gross − Tare</span>
+                        )}
                         <input
                           type="number"
                           step="0.01"
@@ -27633,7 +27656,7 @@ export default function App() {
                           type="number"
                           step="0.01"
                           value={editingShipment.tareWeight ?? ''}
-                          onChange={(e) => setEditingShipment({...editingShipment, tareWeight: parseFloat(e.target.value) || undefined})}
+                          onChange={(e) => setEditingShipment(withTruckWeights(editingShipment, { tareWeight: parseFloat(e.target.value) || undefined }))}
                           className="w-full bg-[#F5F5F5] border border-[#141414] p-2 text-sm focus:outline-none"
                           placeholder="Empty truck weight"
                         />
@@ -27644,7 +27667,7 @@ export default function App() {
                           type="number"
                           step="0.01"
                           value={editingShipment.grossWeight ?? ''}
-                          onChange={(e) => setEditingShipment({...editingShipment, grossWeight: parseFloat(e.target.value) || undefined})}
+                          onChange={(e) => setEditingShipment(withTruckWeights(editingShipment, { grossWeight: parseFloat(e.target.value) || undefined }))}
                           className="w-full bg-[#F5F5F5] border border-[#141414] p-2 text-sm focus:outline-none"
                           placeholder="Loaded truck weight"
                         />

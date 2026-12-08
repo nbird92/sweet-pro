@@ -3,6 +3,7 @@ import type { Shipment, Order, Customer, Carrier, Location } from './types';
 import { BLACK } from './pdfDocHelpers';
 import { renderTemplateGridInto } from './templateGridPdf';
 import { docTemplate, commonDocTokens, computeGoods, goodsItems, goodsTotals } from './docTemplates';
+import { weightKg } from './utils/truckWeights';
 
 export interface GenerateScaleTicketParams {
   shipment: Shipment;
@@ -16,10 +17,6 @@ export interface GenerateScaleTicketParams {
   itemCode?: string;
 }
 
-/** A recorded truck weight in kg for the ticket. Weights are kept as entered;
- *  a value under 1,000 can only be tonnes (a truck never weighs < 1 t), so it is
- *  converted. Blank when nothing was recorded. */
-const weightKg = (v?: number): number => (typeof v === 'number' && v > 0 ? (v < 1000 ? v * 1000 : v) : 0);
 const fmtKg = (kg: number): string => (kg > 0 ? Math.round(kg).toLocaleString() : '');
 
 /** Gross / Tare / Net (kg) for a shipment's ticket. Net is the scaled qty (the
