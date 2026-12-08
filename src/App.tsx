@@ -11203,6 +11203,10 @@ export default function App() {
     setInvoices(prev => prev.map(i => i.id === id ? { ...i, status } : i));
   };
   const [contractOrdersPopup, setContractOrdersPopup] = useState<string | null>(null); // contract number for orders popup
+  // Column sort in the Orders / Invoices on Contract popup (null = its default order).
+  const [contractPopupSort, setContractPopupSort] = useState<{ key: string; direction: 'asc' | 'desc' } | null>(null);
+  useEffect(() => { setContractPopupSort(null); }, [contractOrdersPopup]);
+  const onContractPopupSort = (key: string) => setContractPopupSort(prev => (prev?.key === key ? { key, direction: prev.direction === 'asc' ? 'desc' : 'asc' } : { key, direction: 'asc' }));
   const [showInactiveContracts, setShowInactiveContracts] = useState(false); // toggles inactive contracts on/off in the contracts table
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [summaryCustomer, setSummaryCustomer] = useState<Customer | null>(null);
@@ -31405,10 +31409,26 @@ export default function App() {
                 // or line-item contract numbers), independent of whether a
                 // matching order still exists.
                 if (popupFilter === 'taken') {
-                  const contractInvoices = invoices
+                  const amountOf = (inv: Invoice): number => invoiceAmountForContract(inv, popupContract, effectiveInvoiceAmount(inv));
+                  const invoiceSortValue = (inv: Invoice, key: string): string | number => {
+                    switch (key) {
+                      case 'invoiceNumber': return inv.invoiceNumber || '';
+                      case 'bolNumber': return inv.bolNumber || '';
+                      case 'customer': return inv.customer || '';
+                      case 'product': return inv.product || '';
+                      case 'po': return inv.po || '';
+                      case 'date': return inv.date || '';
+                      case 'qty': return invoiceQtyForContract(inv, popupContract);
+                      case 'amount': return amountOf(inv);
+                      case 'status': return invoiceIsReversed(inv) ? 'Reversed' : (inv.status || '');
+                      default: return '';
+                    }
+                  };
+                  const byDateDesc = invoices
                     .filter(inv => inv.status !== 'Cancelled' && invoiceMatchesContract(inv, popupContract))
                     .slice()
                     .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+                  const contractInvoices = sortRowsBy(byDateDesc, contractPopupSort, invoiceSortValue);
                   if (contractInvoices.length === 0) {
                     return <div className="p-8 text-center text-xs opacity-50 italic">No invoices on this contract.</div>;
                   }
@@ -31418,22 +31438,22 @@ export default function App() {
                   const invQty = counted.reduce((s, inv) => s + invoiceQtyForContract(inv, popupContract), 0);
                   // An invoice whose lines are on several contracts (one load that
                   // needed more than one) shows only this contract's lines — qty and amount.
-                  const amountForContract = (inv: Invoice): number => invoiceAmountForContract(inv, popupContract, effectiveInvoiceAmount(inv));
+                  const amountForContract = amountOf;
                   const invAmount = counted.reduce((s, inv) => s + amountForContract(inv), 0);
                   const reversedCount = contractInvoices.length - counted.length;
                   return (
                     <table className="w-full text-xs">
                       <thead className="bg-[#F5F5F5] border-b border-[#141414] text-[10px] uppercase tracking-widest">
                         <tr>
-                          <th className="px-3 py-2 text-left font-bold opacity-70">Invoice #</th>
-                          <th className="px-3 py-2 text-left font-bold opacity-70">BOL</th>
-                          <th className="px-3 py-2 text-left font-bold opacity-70">Customer</th>
-                          <th className="px-3 py-2 text-left font-bold opacity-70">Product</th>
-                          <th className="px-3 py-2 text-left font-bold opacity-70">PO</th>
-                          <th className="px-3 py-2 text-left font-bold opacity-70">Date</th>
-                          <th className="px-3 py-2 text-right font-bold opacity-70">Qty (MT)</th>
-                          <th className="px-3 py-2 text-right font-bold opacity-70">Amount</th>
-                          <th className="px-3 py-2 text-left font-bold opacity-70">Status</th>
+                          <PopupSortTh label="Invoice #" sortKey="invoiceNumber" sort={contractPopupSort} onSort={onContractPopupSort} />
+                          <PopupSortTh label="BOL" sortKey="bolNumber" sort={contractPopupSort} onSort={onContractPopupSort} />
+                          <PopupSortTh label="Customer" sortKey="customer" sort={contractPopupSort} onSort={onContractPopupSort} />
+                          <PopupSortTh label="Product" sortKey="product" sort={contractPopupSort} onSort={onContractPopupSort} />
+                          <PopupSortTh label="PO" sortKey="po" sort={contractPopupSort} onSort={onContractPopupSort} />
+                          <PopupSortTh label="Date" sortKey="date" sort={contractPopupSort} onSort={onContractPopupSort} />
+                          <PopupSortTh label="Qty (MT)" sortKey="qty" sort={contractPopupSort} onSort={onContractPopupSort} align="right" />
+                          <PopupSortTh label="Amount" sortKey="amount" sort={contractPopupSort} onSort={onContractPopupSort} align="right" />
+                          <PopupSortTh label="Status" sortKey="status" sort={contractPopupSort} onSort={onContractPopupSort} />
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#141414]/10">
@@ -31531,24 +31551,39 @@ export default function App() {
                   sum + o.lineItems.reduce((s, li) => s + (li.contractNumber === popupContract ? li.totalWeight : 0), 0),
                 0);
                 const totalAmount = contractOrders.reduce((sum, o) => sum + (o.amount || 0), 0);
+                const orderProductLabel = (o: Order) => o.lineItems.map(li => lineItemToShortform(li)).filter(Boolean).join(', ') || (o.product ? productToShortform(o.product) : '');
+                const orderSortValue = (o: Order, key: string): string | number => {
+                  switch (key) {
+                    case 'bolNumber': return o.bolNumber || '';
+                    case 'customer': return o.customer || '';
+                    case 'product': return orderProductLabel(o);
+                    case 'po': return o.po || '';
+                    case 'shipmentDate': return o.shipmentDate || '';
+                    case 'qty': return o.lineItems.reduce((s, li) => s + (li.contractNumber === popupContract ? li.totalWeight : 0), 0);
+                    case 'amount': return o.amount || 0;
+                    case 'status': return o.status || '';
+                    default: return '';
+                  }
+                };
+                const sortedOrders = sortRowsBy(contractOrders, contractPopupSort, orderSortValue);
 
                 return (
                   <table className="w-full text-xs">
                     <thead className="bg-[#F5F5F5] border-b border-[#141414] text-[10px] uppercase tracking-widest">
                       <tr>
-                        <th className="px-3 py-2 text-left font-bold opacity-70">BOL</th>
-                        <th className="px-3 py-2 text-left font-bold opacity-70">Customer</th>
-                        <th className="px-3 py-2 text-left font-bold opacity-70">Product</th>
-                        <th className="px-3 py-2 text-left font-bold opacity-70">PO</th>
-                        <th className="px-3 py-2 text-left font-bold opacity-70">Ship Date</th>
-                        <th className="px-3 py-2 text-right font-bold opacity-70">Qty (MT)</th>
-                        <th className="px-3 py-2 text-right font-bold opacity-70">Amount</th>
-                        <th className="px-3 py-2 text-left font-bold opacity-70">Status</th>
+                        <PopupSortTh label="BOL" sortKey="bolNumber" sort={contractPopupSort} onSort={onContractPopupSort} />
+                        <PopupSortTh label="Customer" sortKey="customer" sort={contractPopupSort} onSort={onContractPopupSort} />
+                        <PopupSortTh label="Product" sortKey="product" sort={contractPopupSort} onSort={onContractPopupSort} />
+                        <PopupSortTh label="PO" sortKey="po" sort={contractPopupSort} onSort={onContractPopupSort} />
+                        <PopupSortTh label="Ship Date" sortKey="shipmentDate" sort={contractPopupSort} onSort={onContractPopupSort} />
+                        <PopupSortTh label="Qty (MT)" sortKey="qty" sort={contractPopupSort} onSort={onContractPopupSort} align="right" />
+                        <PopupSortTh label="Amount" sortKey="amount" sort={contractPopupSort} onSort={onContractPopupSort} align="right" />
+                        <PopupSortTh label="Status" sortKey="status" sort={contractPopupSort} onSort={onContractPopupSort} />
                         <th className="px-3 py-2 text-center font-bold opacity-70">Edit</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#141414]/10">
-                      {contractOrders.map(ord => {
+                      {sortedOrders.map(ord => {
                         const lineItemLabel = ord.lineItems.map(li => lineItemToShortform(li)).filter(Boolean).join(', ');
                         const productLabel = lineItemLabel || (ord.product ? productToShortform(ord.product) : '—');
                         const lineQty = ord.lineItems.reduce((s, li) => s + (li.contractNumber === popupContract ? li.totalWeight : 0), 0);
@@ -35057,6 +35092,33 @@ function SummaryRow({ label, value, bold, mono }: { label: string; value: React.
       <td className="px-4 py-2 text-[10px] uppercase font-bold opacity-60 tracking-widest w-1/3 align-top">{label}</td>
       <td className={`px-4 py-2 ${bold ? 'font-bold' : ''} ${mono ? 'font-mono' : ''}`}>{value}</td>
     </tr>
+  );
+}
+
+/** Rows sorted by one column (null sort = as given). Numbers compare as
+ *  numbers, text naturally ("INV-9" before "INV-10"); blanks always last. */
+function sortRowsBy<T>(rows: T[], sort: { key: string; direction: 'asc' | 'desc' } | null, valueOf: (row: T, key: string) => string | number): T[] {
+  if (!sort) return rows;
+  const dir = sort.direction === 'asc' ? 1 : -1;
+  return rows.slice().sort((a, b) => {
+    const va = valueOf(a, sort.key), vb = valueOf(b, sort.key);
+    const blankA = va === '' || va == null, blankB = vb === '' || vb == null;
+    if (blankA || blankB) return blankA === blankB ? 0 : blankA ? 1 : -1;
+    if (typeof va === 'number' && typeof vb === 'number') return (va - vb) * dir;
+    return String(va).localeCompare(String(vb), undefined, { numeric: true, sensitivity: 'base' }) * dir;
+  });
+}
+
+/** A sortable header cell for the light popup tables (click to sort, again to flip). */
+function PopupSortTh({ label, sortKey, sort, onSort, align = 'left' }: { label: string; sortKey: string; sort: { key: string; direction: 'asc' | 'desc' } | null; onSort: (key: string) => void; align?: 'left' | 'right' }) {
+  const active = sort?.key === sortKey;
+  return (
+    <th className={`px-3 py-2 font-bold cursor-pointer select-none hover:bg-[#E9E9E9] transition-colors ${align === 'right' ? 'text-right' : 'text-left'}`} onClick={() => onSort(sortKey)} title={`Sort by ${label}`}>
+      <span className={`inline-flex items-center gap-1 ${active ? 'opacity-100' : 'opacity-70'} ${align === 'right' ? 'flex-row-reverse' : ''}`}>
+        {label}
+        {active ? (sort!.direction === 'asc' ? <ChevronUp size={11} /> : <ChevronDown size={11} />) : <ChevronDown size={11} className="opacity-30" />}
+      </span>
+    </th>
   );
 }
 
