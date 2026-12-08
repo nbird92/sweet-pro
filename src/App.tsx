@@ -3821,6 +3821,9 @@ export default function App() {
     contractNumber: string;
   }>({ productName: '', productKey: '', productDisplayName: '', qty: 0, contractNumber: '' });
   const [editingLineItemIdx, setEditingLineItemIdx] = useState<number | null>(null);
+  // The product the ship-to's default last put in the line entry row (so a
+  // different ship-to can swap it, but never a product the user picked).
+  const shipToAutoProductRef = useRef('');
   const [filteredOrderContracts, setFilteredOrderContracts] = useState<Contract[]>([]);
   const [showOrderConfirmation, setShowOrderConfirmation] = useState(false);
   const [pendingStatusChange, setPendingStatusChange] = useState<{ orderId: string; newStatus: Order['status'] } | null>(null);
@@ -12917,6 +12920,26 @@ export default function App() {
   /** New-order customer pick: the customer card's Default Location fills
    *  Location (Origin) and its Default Currency fills Currency. A customer with
    *  no default leaves the field as it is. */
+  /** New order: the ship-to's default product (the location's import rules —
+   *  its any-form entry, else its first) is selected in the line entry row.
+   *  A product the user picked there stays; one this put there is swapped (or
+   *  cleared) when the ship-to changes. Inactive / retired-site products are
+   *  never picked. */
+  const applyShipToDefaultProduct = (cust: Customer | undefined, shipToId: string) => {
+    if (editingOrder || editingLineItemIdx !== null) return;
+    const loc = cust?.shipToLocations?.find(l => l.id === shipToId);
+    const list = (loc?.importRules?.defaultProducts || []).filter(p => p.productKey || p.productValue);
+    const def = list.find(p => p.sugarForm === '') || list[0];
+    const opts = def ? buildOrderProductOptions(undefined, { selectableOnly: true }) : [];
+    const opt = def ? (opts.find(o => !!def.productKey && o.key === def.productKey) || opts.find(o => !!def.productValue && o.value === def.productValue)) : undefined;
+    const prev = newLineItem;
+    const wasAuto = !!shipToAutoProductRef.current && prev.productKey === shipToAutoProductRef.current;
+    if (prev.productKey && !wasAuto) return;
+    if (opt) setNewLineItem({ ...prev, productKey: opt.key, productName: opt.value, productDisplayName: opt.label });
+    else if (wasAuto) setNewLineItem({ ...prev, productKey: '', productName: '', productDisplayName: '' });
+    shipToAutoProductRef.current = opt?.key || '';
+  };
+
   const applyCustomerOrderDefaults = (cust: Customer) => {
     const loc = activeLocationName(cust.defaultLocation);
     if (loc) setOrderLocation(loc);
@@ -31907,7 +31930,9 @@ export default function App() {
                           const customer = customers.find(c => c.id === customerId);
                           setOrderCustomerNumberInput(customer?.customerNumber || '');
                           // Reset ship-to whenever customer changes — old ship-to belongs to the previous customer
+                          // (and drop a product its default put in the entry row).
                           setOrderShipToId('');
+                          applyShipToDefaultProduct(customer, '');
                           if (customer) {
                             const filtered = contractsForCustomer(customer);
                             setFilteredOrderContracts(filtered);
@@ -31940,6 +31965,7 @@ export default function App() {
                           if (match) {
                             setOrderCustomerId(match.id);
                             setOrderShipToId(''); // reset on customer change
+                            applyShipToDefaultProduct(match, '');
                             setFilteredOrderContracts(contractsForCustomer(match));
                             applyCustomerOrderDefaults(match);
                             if (match.defaultCarrierCode) {
@@ -31966,7 +31992,7 @@ export default function App() {
                         return (
                           <select
                             value={orderShipToId}
-                            onChange={(e) => setOrderShipToId(e.target.value)}
+                            onChange={(e) => { setOrderShipToId(e.target.value); applyShipToDefaultProduct(cust, e.target.value); }}
                             className="w-full bg-white border border-[#141414] p-2 text-sm focus:outline-none"
                           >
                             <option value="">Select Ship-To (optional)</option>
