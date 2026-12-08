@@ -4213,39 +4213,58 @@ export default function App() {
     }
     return { byBol, byPo };
   }, [orders, customers]);
-  // A schedule shipment's customer from its ORDER — same BOL (unless that order
-  // carries a different PO: a reused BOL number), else the one customer whose
-  // orders carry its PO. Used when the shipment's own customer isn't in the
-  // Customers table (a dock-sheet / shipment-log name like "WONDER KITCHENER").
+  // A schedule shipment's customer from the load's ORDER / INVOICE — same BOL
+  // (compared on letters + digits; skipped when that record carries a different
+  // PO: a reused BOL number), else the one customer whose orders / invoices carry
+  // its PO. Used when the shipment's own customer isn't in the Customers table (a
+  // dock-sheet / shipment-log name like "WONDER KITCHENER"). A record's customer
+  // counts when it is a customer's name or resolves to exactly one customer.
   const customerNameSet = useMemo(() => new Set(customers.map(c => (c.name || '').trim().toUpperCase()).filter(Boolean)), [customers]);
   const isCustomerName = (n?: string) => !!(n || '').trim() && customerNameSet.has((n || '').trim().toUpperCase());
-  const orderCustomerIndex = useMemo(() => {
+  const linkBolKey = (b?: string) => (b || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const linkedCustomerIndex = useMemo(() => {
+    const exact = new Map<string, string>(customers.map((c: Customer): [string, string] => [(c.name || '').trim().toUpperCase(), (c.name || '').trim()]));
+    const memo = new Map<string, string>();
+    const custOf = (raw?: string): string => {
+      const t = (raw || '').trim();
+      if (!t) return '';
+      const hit = exact.get(t.toUpperCase());
+      if (hit) return hit;
+      if (!memo.has(t)) memo.set(t, resolveCustomerStrict(t, customers)?.name?.trim() || '');
+      return memo.get(t)!;
+    };
     const byBol = new Map<string, Array<{ customer: string; po: string }>>();
     const byPo = new Map<string, Set<string>>();
-    for (const o of orders) {
-      const cust = (o.customer || '').trim();
-      if (!cust || !customerNameSet.has(cust.toUpperCase())) continue;
-      const pk = poKey(o.po || '');
-      const bk = (o.bolNumber || '').trim().toUpperCase();
-      if (bk) { if (!byBol.has(bk)) byBol.set(bk, []); byBol.get(bk)!.push({ customer: cust, po: pk }); }
+    const add = (bols: Array<string | undefined>, po: string | undefined, rawCustomer: string | undefined) => {
+      const cust = custOf(rawCustomer);
+      if (!cust) return;
+      const pk = poKey(po || '');
+      for (const k of new Set(bols.map(linkBolKey).filter(Boolean))) {
+        if (!byBol.has(k)) byBol.set(k, []);
+        byBol.get(k)!.push({ customer: cust, po: pk });
+      }
       if (/^\d{5,}$/.test(pk)) { if (!byPo.has(pk)) byPo.set(pk, new Set()); byPo.get(pk)!.add(cust); }
-    }
-    return { byBol, byPo };
-  }, [orders, customerNameSet]);
-  const orderCustomerFor = (s: { bol?: string; po?: string }): string => {
+    };
+    // Orders first: the order is the record of who a load is for.
+    for (const o of orders) add([o.bolNumber], o.po, o.customer);
+    for (const inv of invoices) add([inv.bolNumber, invoiceSheetBol(inv)], inv.po, inv.customer);
+    return { byBol, byPo, custOf };
+  }, [orders, invoices, customers]);
+  const linkedCustomerFor = (s: { bol?: string; po?: string }): string => {
     const pk = poKey(s.po || '');
-    const bk = (s.bol || '').trim().toUpperCase();
-    const bolHit = (bk ? orderCustomerIndex.byBol.get(bk) || [] : []).find(h => !pk || !h.po || h.po === pk);
+    const bk = linkBolKey(s.bol);
+    const bolHit = (bk ? linkedCustomerIndex.byBol.get(bk) || [] : []).find(h => !pk || !h.po || h.po === pk);
     if (bolHit) return bolHit.customer;
-    const poCusts = /^\d{5,}$/.test(pk) ? orderCustomerIndex.byPo.get(pk) : undefined;
+    const poCusts = /^\d{5,}$/.test(pk) ? linkedCustomerIndex.byPo.get(pk) : undefined;
     return poCusts && poCusts.size === 1 ? [...poCusts][0] : '';
   };
   /** The customer a schedule shipment shows: its own when that's a customer,
-   *  else its order's, else what it carries (or the resolver found). */
+   *  else the load's order / invoice customer, else the resolver's when that is
+   *  a customer, else whatever text it carries. */
   const shipmentCustomer = (s: Pick<Shipment, 'customer' | 'bol' | 'po'>, resolved?: string): string => {
     const own = (s.customer || '').trim();
     if (isCustomerName(own)) return own;
-    return orderCustomerFor(s) || own || (resolved || '');
+    return linkedCustomerFor(s) || linkedCustomerIndex.custOf(resolved) || own || (resolved || '');
   };
 
   // PO fallback only for real PO numbers (5+ digits): poKey keeps just the digits,
@@ -10218,7 +10237,7 @@ export default function App() {
   // shipment log keep that sheet's customer text ("WONDER KITCHENER"), which may
   // be no customer at all and not the load's customer (PO 10720700 is POST USA's
   // order). A shipment whose customer isn't in the Customers table takes its
-  // order's customer (same BOL, else same PO — orderCustomerFor). Converges: the
+  // order's / invoice's customer (same BOL, else same PO — linkedCustomerFor). Converges: the
   // new name is a customer's. Names with no order to go by are left alone.
   useEffect(() => {
     if (!user || !lastSynced || !customers.length || !orders.length) return;
@@ -10226,7 +10245,7 @@ export default function App() {
     for (const sh of [...hamiltonShipments, ...vancouverShipments]) {
       const own = (sh.customer || '').trim();
       if (!own || isCustomerName(own)) continue;
-      const to = orderCustomerFor(sh);
+      const to = linkedCustomerFor(sh);
       if (to && to !== own) fixes.set(sh.id, to);
     }
     if (!fixes.size) return;
@@ -10237,7 +10256,7 @@ export default function App() {
     saveNow(COLLECTIONS.shipments, changed);
     console.log(`[customers] ${changed.length} shipment(s) took their order's customer: ${changed.map(sh => `${sh.po || sh.bol} → ${sh.customer}`).join('; ')}`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hamiltonShipments, vancouverShipments, orderCustomerIndex, customerNameSet, user, lastSynced]);
+  }, [hamiltonShipments, vancouverShipments, linkedCustomerIndex, customerNameSet, user, lastSynced]);
 
   // ── Departments (People page table) ────────────────────────────────────
   // Every department name in use: the built-ins, the table, and any value a
