@@ -18230,6 +18230,7 @@ export default function App() {
           invoices={invoices}
           lineItemToShortform={lineItemToShortform}
           productToShortform={productToShortform}
+          productGroupOfName={productGroupOf}
           orders={orders}
           contracts={contracts}
           customers={customers}

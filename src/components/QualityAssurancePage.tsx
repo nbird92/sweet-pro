@@ -508,11 +508,7 @@ export default function QualityAssurancePage({
     { key: 'productName', label: 'Product Name', tdClass: 'font-bold', cell: (p) => displayNameFor(p) || '—' },
     { key: 'productFormat', label: 'Packaging Format', cell: (p) => p.productFormat || '—' },
     {
-      key: 'productGroup', label: 'Product Group', cell: (p, pg) => (
-        <span className="px-2 py-1 text-[10px] font-bold uppercase border border-[#141414]/20" style={{ backgroundColor: pg?.color || '#F5F5F5' }}>
-          {p.productGroup}
-        </span>
-      ),
+      key: 'productGroup', label: 'Product Group', cell: (p) => p.productGroup || '—',
     },
     { key: 'sugarType', label: 'Sugar Type', tdClass: 'font-bold', cell: (p) => p.sugarType || '—' },
     { key: 'shortform', label: 'Shortform', tdClass: 'font-mono font-bold', cell: (p) => shortformFor(p) || '—' },

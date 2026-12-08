@@ -52,6 +52,9 @@ interface ReportsPageProps {
    *  the products the invoice table shows. */
   lineItemToShortform?: InvoiceLineLabel;
   productToShortform?: (name?: string) => string;
+  /** The app's product-group resolver (App.tsx productGroupOf — the one BOL
+   *  prefixes and tolling use): the last word on a line's product group. */
+  productGroupOfName?: (name?: string, productKey?: string) => string | null;
   orders: Order[];
   contracts: Contract[];
   customers: Customer[];
@@ -89,6 +92,7 @@ export default function ReportsPage({
   invoices,
   lineItemToShortform,
   productToShortform,
+  productGroupOfName,
   orders,
   contracts,
   customers,
@@ -111,7 +115,25 @@ export default function ReportsPage({
   // PERF: every report resolves the same few hundred product strings thousands
   // of times (once per invoice per report). Cache each distinct string's result,
   // and index QA products by SKU id so the fuzzy pass isn't skus × qaProducts.
-  const catalogCache = useMemo(() => new Map<string, { sku: SKU | null; qa: QAProduct | null } | null>(), [skus, qaProducts, sugarTypes]);
+  // Catalog products by the short form they render as ("LC100", "20kg GC45").
+  // Invoices synced from the sheets often store just that code, and neither the
+  // name match nor the keyword scoring below could place it (the sugar letter is
+  // glued to the C/B category letter), so those sales showed as "(no product
+  // group)" while the product view, which prints the code as-is, looked fine.
+  const catalogByShortform = useMemo(() => {
+    const m = new Map<string, { sku: SKU | null; qa: QAProduct | null }>();
+    const skuOf = new Map(skus.map(s => [s.id, s] as const));
+    const put = (sku: SKU | null, qa: QAProduct | null) => {
+      const k = (shortformOfPair(sku, qa) || '').replace(/\s+/g, '').toLowerCase();
+      if (k && !m.has(k)) m.set(k, { sku, qa });
+    };
+    const paired = new Set<string>();
+    for (const q of qaProducts) { put(skuOf.get(q.skuId) || null, q); if (q.skuId) paired.add(q.skuId); }
+    for (const s of skus) if (!paired.has(s.id)) put(s, null);
+    return m;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [skus, qaProducts, sugarTypes, productGroups, namingFormulas]);
+  const catalogCache = useMemo(() => new Map<string, { sku: SKU | null; qa: QAProduct | null } | null>(), [skus, qaProducts, sugarTypes, catalogByShortform]);
   const qaBySkuId = useMemo(() => {
     const m = new Map<string, QAProduct>();
     for (const q of qaProducts) if (q.skuId && !m.has(q.skuId)) m.set(q.skuId, q);
@@ -146,6 +168,10 @@ export default function ReportsPage({
       qa = qaProducts.find(q => q.skuId === sku!.id) || null;
     }
     if (sku || qa) return { sku, qa };
+
+    // 2b. A catalog short form ("LC100", "20kg GC45").
+    const bySf = catalogByShortform.get(trimmed.replace(/\s+/g, '').toLowerCase());
+    if (bySf) return bySf;
 
     // 3. Fuzzy keyword match — detect sugar type, group, color, weight,
     //    category and score every SKU.
@@ -264,6 +290,12 @@ export default function ReportsPage({
     const match = resolveToCatalog(rawProduct);
     if (!match || (!match.sku && !match.qa)) return null;
     const { sku, qa } = match;
+    // Fall back to the SKU's name if we can't render a shortform
+    return shortformOfPair(sku, qa) || sku?.name || qa?.skuName || null;
+  }
+  /** The short form a catalog SKU / QA pair renders as; null when it has too
+   *  little to render one. */
+  function shortformOfPair(sku: SKU | null, qa: QAProduct | null): string | null {
     const product = {
       productFormat: qa?.productFormat || sku?.productFormat,
       productGroup: qa?.productGroup || sku?.productGroup,
@@ -279,9 +311,7 @@ export default function ReportsPage({
     // Legacy fallback — fall back to the SKU's name if we can't render a shortform
     if (product.sugarType === 'Molasses') return 'MOL';
     const st = sugarTypes.find(t => t.name === product.sugarType);
-    if (!st || !product.category || product.maxColor === undefined) {
-      return sku?.name || qa?.skuName || null;
-    }
+    if (!st || !product.category || product.maxColor === undefined) return null;
     const co = product.category === 'Conventional' ? 'C' : 'B';
     if (product.productGroup === 'Bulk') return `${st.abbreviation}${co}${product.maxColor}`;
     const wt = product.netWeightKg ? `${product.netWeightKg}kg ` : '';
@@ -307,9 +337,31 @@ export default function ReportsPage({
       const g = qa?.productGroup || skuById.get(qa?.skuId || line.productKey)?.productGroup;
       if (g) return g;
     }
-    const r = resolveToCatalog(line ? ((line as any).productDisplayName || line.productName) : inv.product);
-    return r?.sku?.productGroup || r?.qa?.productGroup || '';
-  }, [qaById, skuById, resolveToCatalog]);
+    // The names the sale goes by: the line's display name, the label this report
+    // shows for it, then its stored name — a bare format word ("Bulk" is also
+    // the Molasses SKU's name) never picks a catalog record. A line-less invoice:
+    // its product, its label, and the first product of a mixed load.
+    const formatOnly = (n: string) => /^(bulk|bag|bags|bagged|tote|totes|liquid|packaged)$/i.test(n);
+    const raw = line
+      ? [(line as any).productDisplayName, invoiceLineLabel(line), line.productName]
+      : [inv.product, inv.product ? reportProductLabel(inv.product) : '', (inv.product || '').split(',')[0]];
+    const names = raw.map(n => String(n || '').trim()).filter(Boolean);
+    for (const n of names) {
+      if (formatOnly(n)) continue;
+      const r = resolveToCatalog(n);
+      const g = r?.qa?.productGroup || r?.sku?.productGroup;
+      if (g) return g;
+    }
+    // Last: the app's own resolver, which also reads the group off the name
+    // itself ("Liquid", "LC60", "Tote", "20kg").
+    if (productGroupOfName) {
+      for (const n of names) {
+        const g = productGroupOfName(n);
+        if (g) return g;
+      }
+    }
+    return '';
+  }, [qaById, skuById, resolveToCatalog, invoiceLineLabel, reportProductLabel, productGroupOfName]);
   /** The invoice table's Product cell for an invoice. */
   const invoiceTableProduct = useCallback((inv: Invoice) => (inv.lineItems?.length
     ? inv.lineItems.map(li => invoiceLineLabel(li)).filter(Boolean).join(', ')
@@ -1590,9 +1642,10 @@ export default function ReportsPage({
       let onOrderMt = 0;
       orderIdx.forEach(i => { onOrderMt += ordMt(orders[i]); });
 
-      // EVERY active contract (Contracts page Active flag), whatever its dates —
-      // the report year scopes sales and orders, never which contracts show.
-      const custContracts = contracts.filter(ct => ct.active !== false
+      // Active contracts only — Active flag on and not past the end date (the
+      // table's Active / Closed status). The report year scopes sales and orders,
+      // never which contracts show.
+      const custContracts = contracts.filter(ct => isContractActive(ct)
         && ((num && norm(ct.customerNumber) === num) || names.has(norm(ct.customerName))));
       const contractRows = custContracts.map(ct => {
         const cn = norm(ct.contractNumber);
