@@ -29404,11 +29404,37 @@ export default function App() {
                       <tbody className="divide-y divide-[#141414]/10">
                         <tr><td className="px-4 py-2 opacity-60 uppercase text-[10px] tracking-widest font-bold w-1/2">Customer</td><td className="px-4 py-2 font-bold">{selectedContractDetail.customerName || '—'}</td></tr>
                         <tr className="bg-[#F9F9F9]"><td className="px-4 py-2 opacity-60 uppercase text-[10px] tracking-widest font-bold">Customer #</td><td className="px-4 py-2 font-mono font-bold">{selectedContractDetail.customerNumber || '—'}</td></tr>
-                        <tr><td className="px-4 py-2 opacity-60 uppercase text-[10px] tracking-widest font-bold">Start Date</td><td className="px-4 py-2 font-bold">{toDateInputValue(selectedContractDetail.startDate) || selectedContractDetail.startDate || '—'}</td></tr>
-                        <tr className="bg-[#F9F9F9]"><td className="px-4 py-2 opacity-60 uppercase text-[10px] tracking-widest font-bold">End Date</td><td className="px-4 py-2 font-bold">{selectedContractDetail.endDate || '—'}</td></tr>
-                        <tr><td className="px-4 py-2 opacity-60 uppercase text-[10px] tracking-widest font-bold">Shipping Terms</td><td className="px-4 py-2 font-bold">{selectedContractDetail.shippingTerms || '—'}</td></tr>
-                        <tr className="bg-[#F9F9F9]"><td className="px-4 py-2 opacity-60 uppercase text-[10px] tracking-widest font-bold">Payment Terms</td><td className="px-4 py-2 font-bold">{selectedContractDetail.paymentTerms || '—'}</td></tr>
-                        <tr><td className="px-4 py-2 opacity-60 uppercase text-[10px] tracking-widest font-bold">Pallet Type</td><td className="px-4 py-2 font-bold">{selectedContractDetail.palletType || '—'}</td></tr>
+                        <tr><td className="px-4 py-2 opacity-60 uppercase text-[10px] tracking-widest font-bold">Agreement</td><td className="px-4 py-2">{(() => {
+                          // The agreement this contract is booked under — its current
+                          // number (a renamed agreement follows), period and status.
+                          const c = selectedContractDetail;
+                          if (!c.agreementId && !(c.agreementNumber || '').trim()) return <span className="font-bold">—</span>;
+                          const agr = agreements.find(a => a.id === c.agreementId);
+                          const num = agr?.agreementNumber || c.agreementNumber || c.agreementId || '';
+                          if (!agr) return <span className="font-mono font-bold">{num} <span className="font-sans font-normal text-[10px] opacity-60">(agreement not found)</span></span>;
+                          const period = [agr.startDate, agr.endDate].filter(Boolean).join(' → ');
+                          return (
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <div className="font-mono font-bold">{num}</div>
+                                <div className="text-[10px] opacity-60">{period ? `${period} · ` : ''}{agr.active === false ? 'Inactive' : 'Active'}</div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => { setSelectedContractDetail(null); resetModalState('contract'); setEditingAgreement(agr); }}
+                                className="px-2 py-1 border border-[#141414] text-[9px] font-bold uppercase hover:bg-[#141414] hover:text-[#E4E3E0] transition-colors shrink-0"
+                                title="Open this agreement"
+                              >
+                                Open
+                              </button>
+                            </div>
+                          );
+                        })()}</td></tr>
+                        <tr className="bg-[#F9F9F9]"><td className="px-4 py-2 opacity-60 uppercase text-[10px] tracking-widest font-bold">Start Date</td><td className="px-4 py-2 font-bold">{toDateInputValue(selectedContractDetail.startDate) || selectedContractDetail.startDate || '—'}</td></tr>
+                        <tr><td className="px-4 py-2 opacity-60 uppercase text-[10px] tracking-widest font-bold">End Date</td><td className="px-4 py-2 font-bold">{selectedContractDetail.endDate || '—'}</td></tr>
+                        <tr className="bg-[#F9F9F9]"><td className="px-4 py-2 opacity-60 uppercase text-[10px] tracking-widest font-bold">Shipping Terms</td><td className="px-4 py-2 font-bold">{selectedContractDetail.shippingTerms || '—'}</td></tr>
+                        <tr><td className="px-4 py-2 opacity-60 uppercase text-[10px] tracking-widest font-bold">Payment Terms</td><td className="px-4 py-2 font-bold">{selectedContractDetail.paymentTerms || '—'}</td></tr>
+                        <tr className="bg-[#F9F9F9]"><td className="px-4 py-2 opacity-60 uppercase text-[10px] tracking-widest font-bold">Pallet Type</td><td className="px-4 py-2 font-bold">{selectedContractDetail.palletType || '—'}</td></tr>
                       </tbody>
                     </table>
                   </div>
