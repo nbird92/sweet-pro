@@ -252,8 +252,27 @@ const MT_TO_CWT = 22.0462;
 function rawPriceUsdCwt(rawPriceUsdMt?: number): number | null {
   const v = typeof rawPriceUsdMt === 'number' ? rawPriceUsdMt : NaN;
   if (!isFinite(v) || v <= 0) return null;
-  return v < 100 ? v : v / MT_TO_CWT;
+  if (v >= 100) return v / MT_TO_CWT;
+  // Under 100: Edit Contract stores the typed USD/cwt × 22.0462 unrounded, so a
+  // value that divides back to a ≤4-decimal number is a converted entry (1.3861
+  // → 30.5582…), not a per-cwt value — reading it as cwt showed 30.5582.
+  const scaled = (v / MT_TO_CWT) * 1e4;
+  if (Math.abs(scaled - Math.round(scaled)) < 1e-6) return Math.round(scaled) / 1e4;
+  return v;
 }
+
+/** A contract's raws in USD/cwt: the value typed in (rawPriceUsdCwt) while it
+ *  still matches the stored USD/MT, else read back from rawPriceUsdMt. */
+function contractRawCwt(c: { rawPriceUsdMt?: number; rawPriceUsdCwt?: number }): number | null {
+  const mt = typeof c.rawPriceUsdMt === 'number' ? c.rawPriceUsdMt : NaN;
+  if (!isFinite(mt) || mt <= 0) return null;
+  const typed = Number(c.rawPriceUsdCwt);
+  if (typed > 0 && Math.abs(typed * MT_TO_CWT - mt) <= 0.01) return typed;
+  return rawPriceUsdCwt(mt);
+}
+
+/** Raws for display: 2 decimals, up to 4 when entered that way (1.3861). */
+const fmtRawCwt = (cwt: number) => cwt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 
 /** Numeric text box that keeps EXACTLY what the user types while focused.
  *  A plain controlled input bound to a parsed number re-renders "12." as "12"
@@ -5171,6 +5190,7 @@ export default function App() {
               shippingTerms: shippingTerms || c.shippingTerms,
               fxRate: fxRate || c.fxRate,
               rawPriceUsdMt: rawPriceUsdMt || c.rawPriceUsdMt,
+              ...(rawCwtCell > 0 ? { rawPriceUsdCwt: rawCwtCell } : {}),
               oceanFreightUsdMt: oceanFreightUsdMt || c.oceanFreightUsdMt,
               deliveredFreight: deliveredFreight || c.deliveredFreight,
               exportDuty: exportDuty || c.exportDuty,
@@ -5218,6 +5238,7 @@ export default function App() {
             shippingTerms: shippingTerms || undefined,
             fxRate: fxRate || undefined,
             rawPriceUsdMt: rawPriceUsdMt || undefined,
+            ...(rawCwtCell > 0 ? { rawPriceUsdCwt: rawCwtCell } : {}),
             oceanFreightUsdMt: oceanFreightUsdMt || undefined,
             deliveredFreight: deliveredFreight || undefined,
             exportDuty: exportDuty || undefined,
@@ -14600,6 +14621,7 @@ export default function App() {
       shippingTerms: config.shippingTerms || '',
       fxRate: config.fxRate,
       rawPriceUsdMt: calculations.rawMtUsd,
+      ...(config.rawPriceUsdCwt > 0 ? { rawPriceUsdCwt: config.rawPriceUsdCwt } : {}),
       oceanFreightUsdMt: config.oceanFreightUsdMt,
       deliveredFreight: config.isDelivered && calculations.deliveredFreight ? calculations.deliveredFreight : undefined,
       exportDuty: config.isExport && calculations.exportDuty ? calculations.exportDuty : undefined,
@@ -19794,7 +19816,7 @@ export default function App() {
           case 'volumeTaken': return st ? st.taken : 0;
           case 'volumeOnOrder': return st ? st.onOrder : 0;
           case 'volumeOutstanding': return st ? st.outstanding : num(c.contractVolume);
-          case 'rawPriceUsdMt': return rawPriceUsdCwt(c.rawPriceUsdMt);
+          case 'rawPriceUsdMt': return contractRawCwt(c);
           case 'finalPrice': case 'margin': case 'contractVolume': {
             const n = num((c as any)[key]);
             return n === 0 && key !== 'contractVolume' ? null : n; // cells show "—" for 0
@@ -19862,7 +19884,7 @@ export default function App() {
           { header: 'Payment Terms', key: 'paymentTerms' },
         ],
         // Raws exported in USD/cwt to match the on-screen column.
-        rows: contracts.map(c => ({ ...c, origin: contractOriginLabel(c), rawsUsdCwt: rawPriceUsdCwt(c.rawPriceUsdMt) ?? '' })) as any[],
+        rows: contracts.map(c => ({ ...c, origin: contractOriginLabel(c), rawsUsdCwt: contractRawCwt(c) ?? '' })) as any[],
       }];
       return (
         <div className="space-y-0">
@@ -20283,8 +20305,8 @@ export default function App() {
                       {/* Raws — ALWAYS USD/cwt (the #11 quoting unit), converted from
                           the stored USD/MT. Never CAD and never per-MT. */}
                       {showContractCol('raws') && <td className="p-3 text-xs border-r border-[#141414]/10 font-mono">{(() => {
-                        const cwt = rawPriceUsdCwt(c.rawPriceUsdMt);
-                        return cwt === null ? '—' : `USD $${fmtN(cwt, 2)}`;
+                        const cwt = contractRawCwt(c);
+                        return cwt === null ? '—' : `USD $${fmtRawCwt(cwt)}`;
                       })()}</td>}
                       {showContractCol('margin') && <td className="p-3 text-xs border-r border-[#141414]/10 font-mono">{c.margin ? `$${fmtN(c.margin, 2)}` : '—'}</td>}
                       {showContractCol('contractVolume') && <td className="p-3 text-xs border-r border-[#141414]/10">{fmtN(c.contractVolume, 2)}</td>}
@@ -28580,10 +28602,11 @@ export default function App() {
                       <label className="text-[10px] uppercase font-bold opacity-50">Raws (USD/cwt)</label>
                       {/* Entered and shown in USD/cwt (the #11 quoting unit); stored as USD/MT. */}
                       <DecimalInput
-                        value={(() => { const v = rawPriceUsdCwt(editingContract.rawPriceUsdMt); return v === null ? undefined : Math.round(v * 10000) / 10000; })()}
+                        value={(() => { const v = contractRawCwt(editingContract); return v === null ? undefined : Math.round(v * 10000) / 10000; })()}
                         onValue={(cwt) => setEditingContract({
                           ...editingContract,
                           rawPriceUsdMt: cwt === undefined || cwt <= 0 ? undefined : cwt * MT_TO_CWT,
+                          rawPriceUsdCwt: cwt === undefined || cwt <= 0 ? undefined : cwt,
                         })}
                         className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm focus:bg-white transition-colors outline-none"
                       />
@@ -29451,8 +29474,8 @@ export default function App() {
                       <tr className="bg-[#F9F9F9]">
                         <td className="px-4 py-2 opacity-70">Raws (USD/cwt)</td>
                         <td className="px-4 py-2 text-right font-bold">{(() => {
-                          const cwt = rawPriceUsdCwt(selectedContractDetail.rawPriceUsdMt);
-                          return cwt === null ? '—' : `USD $${fmtN(cwt, 2)}`;
+                          const cwt = contractRawCwt(selectedContractDetail);
+                          return cwt === null ? '—' : `USD $${fmtRawCwt(cwt)}`;
                         })()}</td>
                         <td className="px-4 py-2 opacity-70">Export Duty</td>
                         <td className="px-4 py-2 text-right font-bold">{selectedContractDetail.exportDuty ? `$${fmtN(selectedContractDetail.exportDuty, 2)}/MT` : '—'}</td>
@@ -32726,10 +32749,10 @@ export default function App() {
                             const pr = contractPricing(c, item.productName, item.productKey);
                             const cur = c.currency || '';
                             const money = (n?: number) => (typeof n === 'number' && n) ? `$${fmtN(n, 2)}/MT` : '—';
-                            const raws = rawPriceUsdCwt(c.rawPriceUsdMt);
+                            const raws = contractRawCwt(c);
                             const cells: Array<[string, string]> = [
                               ['Bulk Product', c.bulkProduct || (c.skuName && !/^(bulk|bag|bags|tote|totes|liquid)$/i.test(c.skuName.trim()) ? (productNameToDisplay(c.skuName) || c.skuName) : '—')],
-                              ['Raws (USD/cwt)', raws === null ? '—' : `USD $${fmtN(raws, 2)}`],
+                              ['Raws (USD/cwt)', raws === null ? '—' : `USD $${fmtRawCwt(raws)}`],
                               ['Ocean Freight (USD/MT)', typeof c.oceanFreightUsdMt === 'number' ? `USD $${fmtN(c.oceanFreightUsdMt, 2)}` : '—'],
                               ['FX Rate (USD/CAD)', c.fxRate ? fmtN(c.fxRate, 4) : '—'],
                               ['Margin (CAD/MT)', c.margin ? `$${fmtN(c.margin, 2)}` : '—'],

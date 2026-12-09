@@ -501,7 +501,8 @@ export default function ContractToolsModal({ mode, contracts, customers, stats, 
     const fromLabel = rollRange ? keyLabel(rollRange.min) : '';
     const market = rEnd && fromLabel ? rawForPeriod(fromLabel, rEnd) : null;
     if (rEnd && !market) warnings.push('No #11 market price for the new period — enter the new raw price.');
-    const oldRawDefault = A.rawPriceUsdMt ? r2(A.rawPriceUsdMt / MT_TO_CWT)
+    const oldRawDefault = A.rawPriceUsdMt
+      ? (Number(A.rawPriceUsdCwt) > 0 && Math.abs(Number(A.rawPriceUsdCwt) * MT_TO_CWT - A.rawPriceUsdMt) <= 0.01 ? Number(A.rawPriceUsdCwt) : r2(A.rawPriceUsdMt / MT_TO_CWT))
       : (rawForPeriod(toMonthValue(A.startDate), toMonthValue(A.endDate))?.avg ?? NaN);
     const oldRaw = rOldRaw === '' ? oldRawDefault : Number(rOldRaw);
     const newRaw = rNewRaw === '' ? (market?.avg ?? NaN) : Number(rNewRaw);
@@ -545,6 +546,7 @@ export default function ContractToolsModal({ mode, contracts, customers, stats, 
         endDate: contractEndDate(rEnd),
         finalPrice: price,
         rawPriceUsdMt: r2(newRaw * MT_TO_CWT),
+        rawPriceUsdCwt: Math.round(newRaw * 1e4) / 1e4,
         contractLines: (A.contractLines || []).map(l => ({ ...l, finalPriceMt: r2((l.finalPriceMt || 0) + shift) })),
         notes: appendNote(A.notes, `[${when}${who}] ROLLED: all ${fmt(outstanding)} MT outstanding rolled — Contract End ${toMonthValue(A.endDate) || '—'} → ${rEnd}. #11 raw ${fmt(oldRaw, 2)} → ${fmt(newRaw, 2)} USD/cwt${market && rNewRaw === '' ? ` (average of ${market.months.join(', ')})` : ''}; Price/MT ${money(A.finalPrice, A.currency)} → ${money(price, A.currency)} (${shift >= 0 ? '+' : '−'}${money(Math.abs(shift), A.currency)}). ${fmt(sA.taken)} MT already taken stays at its invoiced prices.${comment.trim() ? ` Note: ${comment.trim()}` : ''}`),
       };

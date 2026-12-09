@@ -378,6 +378,10 @@ export interface Contract {
   shippingTerms?: string;
   fxRate?: number;
   rawPriceUsdMt?: number;
+  /** The raws exactly as entered (USD/cwt). rawPriceUsdMt (= this × 22.0462) is
+   *  what prices the contract; this is what's shown, so a small raw (e.g.
+   *  1.3861) is never read back as a per-cwt value of its own USD/MT figure. */
+  rawPriceUsdCwt?: number;
   /** Ocean freight on the raw sugar (USD/MT) — from the Customer Quote at booking. */
   oceanFreightUsdMt?: number;
   deliveredFreight?: number;
