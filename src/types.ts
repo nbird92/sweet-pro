@@ -474,6 +474,10 @@ export interface Agreement {
   minVolume?: number;
   maxVolume?: number;
   products?: AgreementProduct[];
+  /** Custom charges (CAD/MT, e.g. BonSucro) — the same as a contract's. Picking
+   *  the agreement adds them to the contract (Edit Contract) or to the quote's
+   *  price (Customer Quote → the booked contract carries them). */
+  customCharges?: CustomCharge[];
   notes?: string;
   /** Active box on the agreement menu (defaults to true). Inactive agreements
    *  aren't offered on the Customer Quote (or Edit Contract) and take no

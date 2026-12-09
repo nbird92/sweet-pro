@@ -135,7 +135,7 @@ import { normalizeDemurrage, priceDemurrage, indexDemurrageSources, DEMURRAGE_CL
 import { syncShipmentScheduleSheet, parseCSV, type SyncResult as SheetSyncResult } from './utils/googleSheetsSync';
 import SalesForecastSummary, { computeSalesForecastSummary, salesForecastExportRows } from './components/SalesForecastSummary';
 import { itasNamesOf, itasNamesLabel, splitItasNames, withItasNames } from './utils/customerItas';
-import { calcContractPrice, contractCustomCharges, DEFAULT_YIELD_LOSS, storedPriceWithCharge } from './utils/contractPriceCalc';
+import { calcContractPrice, contractCustomCharges, customChargesText, DEFAULT_YIELD_LOSS, storedPriceWithCharge } from './utils/contractPriceCalc';
 import { inactiveSkuIds, isQaProductActive } from './utils/productActive';
 import { lineDifferentials, contractLinePrice, isUsdContract } from './utils/contractLines';
 import { fixPastYear } from './utils/pastYear';
@@ -14223,9 +14223,11 @@ export default function App() {
   // ── Agreements ──────────────────────────────────────────────────────────
   /** Edit Contract → an agreement picked: the contract takes the agreement's
    *  terms — origin, shipping / payment terms, margin, ocean freight, yield /
-   *  loss and product differentials (its lines added or updated, other lines
-   *  kept). Start / End move inside the agreement's period only when they're
-   *  blank or outside it. Save re-prices every line from the new build-up. */
+   *  loss, product differentials (its lines added or updated, other lines
+   *  kept) and custom charges (each added, or updated when the contract already
+   *  has it — same charge or same label; the contract's other charges kept).
+   *  Start / End move inside the agreement's period only when they're blank or
+   *  outside it. Save re-prices every line from the new build-up. */
   const contractWithAgreement = (c: Contract, a: Agreement): Contract => {
     const period = periodInsideAgreement(a, toDateInputValue(c.startDate), toDateInputValue(c.endDate));
     const origin = a.origin ? activeLocationName(a.origin) : '';
@@ -14242,6 +14244,20 @@ export default function App() {
       ...(a.oceanFreightUsdMt > 0 ? { oceanFreightUsdMt: a.oceanFreightUsdMt } : {}),
       yieldLossMultiplier: agreementYieldLoss(a),
     };
+    const agrCharges = (a.customCharges || []).filter(x => Number(x.amountCadMt));
+    if (agrCharges.length) {
+      const list = [...contractCustomCharges(c)];
+      for (const ch of agrCharges) {
+        const label = (ch.label || '').trim();
+        let at = list.findIndex(x => x.id === ch.id);
+        if (at < 0 && label) at = list.findIndex(x => (x.label || '').trim().toLowerCase() === label.toLowerCase());
+        const item: CustomCharge = { id: at >= 0 ? list[at].id : ch.id, label, amountCadMt: Number(ch.amountCadMt) || 0 };
+        if (at >= 0) list[at] = item; else list.push(item);
+      }
+      next.customCharges = list;
+      next.customChargeCadMt = undefined;
+      next.customChargeLabel = undefined;
+    }
     const base = calcContractPrice(next).final ?? next.finalPrice;
     const lines = [...(c.contractLines || [])];
     const stamp = Date.now();
@@ -14345,6 +14361,11 @@ export default function App() {
       minVolume: Number(draft.minVolume) > 0 ? Number(draft.minVolume) : undefined,
       maxVolume: Number(draft.maxVolume) > 0 ? Number(draft.maxVolume) : undefined,
       products: (draft.products || []).filter(p => p.productKey),
+      // Custom charges: rows without an amount are dropped (as on a contract).
+      customCharges: (() => {
+        const list = (draft.customCharges || []).filter(x => Number(x.amountCadMt)).map(x => ({ ...x, label: (x.label || '').trim(), amountCadMt: Number(x.amountCadMt) }));
+        return list.length ? list : undefined;
+      })(),
       ...(before ? {} : { createdAt: new Date().toISOString(), createdBy: user?.displayName || user?.email || undefined }),
     };
     setAgreements(prev => before ? prev.map(a => a.id === saved.id ? saved : a) : [...prev, saved]);
@@ -14574,6 +14595,8 @@ export default function App() {
       currency: config.currency,
       notes: `${noteStamp(user?.displayName || user?.email || undefined)} CREATED from the Customer Quote tool for ${customer}: ${config.volumeMt} MT at ${calculations.currencySymbol} $${(calculations.finalMt || 0).toFixed(2)}/MT${quoteAgreement ? ` under agreement ${quoteAgreement.agreementNumber}` : ''} (temporary number — replace with the ITAS number).`,
       ...(quoteAgreement ? { agreementId: quoteAgreement.id, agreementNumber: quoteAgreement.agreementNumber } : {}),
+      // The agreement's custom charges — already in the quoted price above.
+      ...(calculations.customCharges.length ? { customCharges: calculations.customCharges.map(ch => ({ id: ch.id, label: ch.label, amountCadMt: ch.amountCadMt })) } : {}),
       shippingTerms: config.shippingTerms || '',
       fxRate: config.fxRate,
       rawPriceUsdMt: calculations.rawMtUsd,
@@ -14974,6 +14997,11 @@ export default function App() {
       finalCadMt += palletChargeCadMt;
     }
 
+    // The picked agreement's custom charges (CAD/MT), as on a contract.
+    const agreementCharges = ((agreements.find(a => a.id === quoteAgreementId)?.customCharges) || []).filter(x => Number(x.amountCadMt));
+    const customChargesCadMt = agreementCharges.reduce((sum, x) => sum + (Number(x.amountCadMt) || 0), 0);
+    finalCadMt += customChargesCadMt;
+
     // Apply 2% surcharge for "2% / Net 15" payment terms
     if (config.paymentTerms === '2% / Net 15') {
       finalCadMt *= 1.02;
@@ -15029,6 +15057,8 @@ export default function App() {
       deliveredFreight: config.isDelivered ? convert(freightCost / (config.volumePerLoadMt || 1)) : 0,
       exportDuty: convertUsd(config.exportDutyUsdMt),
       palletCharge: config.isPalletCharge ? convert(config.palletCostCadMt) : 0,
+      customCharges: agreementCharges.map(x => ({ id: x.id, label: (x.label || '').trim(), amountCadMt: Number(x.amountCadMt) || 0, amount: convert(Number(x.amountCadMt) || 0) })),
+      customChargesTotal: convert(customChargesCadMt),
       finalMt: displayFinalMt,
       perUnit: displayPerUnit,
       totalQuoteValue: displayTotalValue,
@@ -15038,7 +15068,7 @@ export default function App() {
       freightCost: convert(freightCost),
       totalSupplyChainCostPerMt: convert(totalSupplyChainCostPerMt)
     };
-  }, [selectedSkuId, skus, qaProducts, freightRates, supplyChain, quoteProducts]);
+  }, [selectedSkuId, skus, qaProducts, freightRates, supplyChain, quoteProducts, agreements, quoteAgreementId]);
   const calculations = useMemo(() => quoteCalcFor(config), [quoteCalcFor, config]);
 
   // ── Multiple Timeframes ──────────────────────────────────────────────────
@@ -20416,7 +20446,7 @@ export default function App() {
       const AGREEMENT_COLUMNS: Array<[string, string]> = [
         ['customerName', 'Customer Group'], ['mainCustomer', 'Main Customer'], ['startDate', 'Start Date'], ['endDate', 'End Date'],
         ['origin', 'Origin'], ['shippingTerms', 'Shipping Terms'], ['paymentTerms', 'Payment Terms'],
-        ['marginCadMt', 'Margin (CAD/MT)'], ['oceanFreightUsdMt', 'Ocean Freight (USD/MT)'],
+        ['marginCadMt', 'Margin (CAD/MT)'], ['oceanFreightUsdMt', 'Ocean Freight (USD/MT)'], ['customCharges', 'Custom Charges (CAD/MT)'],
         ['originalVolume', 'Original Volume (MT)'], ['volumeContracted', 'Volume Contracted (MT)'],
         ['volumeRemaining', 'Volume Remaining (MT)'], ['status', 'Status'],
       ];
@@ -20446,6 +20476,7 @@ export default function App() {
             return Number.isFinite(n) && n !== 0 ? n : null;
           }
           case 'active': return a.active === false ? 0 : 1;
+          case 'customCharges': { const t = (a.customCharges || []).reduce((sum, x) => sum + (Number(x.amountCadMt) || 0), 0); return t ? t : null; }
           case 'customerName': return (agrParty.get(a.id) || '').trim() || null;
           case 'mainCustomer': return (agrMain.get(a.id) || '').trim() || null;
           default: {
@@ -20492,11 +20523,12 @@ export default function App() {
           { header: 'Volume Contracted (MT)', key: 'volumeContracted', format: 'number' },
           { header: 'Volume Remaining (MT)', key: 'volumeRemaining', format: 'number' },
           { header: 'Products & Differentials (CAD/MT)', key: 'productsX' },
+          { header: 'Custom Charges (CAD/MT)', key: 'customChargesX' },
           { header: 'Status', key: 'statusX' },
         ],
         rows: filteredAgreements.map(a => {
           const st = agrStats.get(a.id);
-          return { ...a, yieldLossX: agreementYieldLoss(a), minVolumeX: a.minVolume ?? '', maxVolumeX: a.maxVolume ?? '', volumeContracted: st?.contracted ?? 0, volumeRemaining: st?.remaining ?? 0, productsX: productsText(a), statusX: a.active === false ? 'Inactive' : 'Active', customerGroupX: agrParty.get(a.id) || '', mainCustomerX: agrMain.get(a.id) || '' };
+          return { ...a, yieldLossX: agreementYieldLoss(a), minVolumeX: a.minVolume ?? '', maxVolumeX: a.maxVolume ?? '', volumeContracted: st?.contracted ?? 0, volumeRemaining: st?.remaining ?? 0, productsX: productsText(a), customChargesX: customChargesText({ customCharges: a.customCharges }), statusX: a.active === false ? 'Inactive' : 'Active', customerGroupX: agrParty.get(a.id) || '', mainCustomerX: agrMain.get(a.id) || '' };
         }) as any[],
       }];
       return (
@@ -20577,6 +20609,7 @@ export default function App() {
                   {showAgrCol('paymentTerms') && <SortableHeader label="Payment Terms" sortKey="paymentTerms" currentSort={sortConfig} onSort={handleSort} />}
                   {showAgrCol('marginCadMt') && <SortableHeader label="Margin (CAD/MT)" sortKey="marginCadMt" currentSort={sortConfig} onSort={handleSort} />}
                   {showAgrCol('oceanFreightUsdMt') && <SortableHeader label="Ocean Freight (USD/MT)" sortKey="oceanFreightUsdMt" currentSort={sortConfig} onSort={handleSort} />}
+                  {showAgrCol('customCharges') && <SortableHeader label="Custom Charges (CAD/MT)" sortKey="customCharges" currentSort={sortConfig} onSort={handleSort} />}
                   {showAgrCol('originalVolume') && <SortableHeader label="Original Volume (MT)" sortKey="originalVolume" currentSort={sortConfig} onSort={handleSort} />}
                   {showAgrCol('volumeContracted') && <SortableHeader label="Volume Contracted (MT)" sortKey="volumeContracted" currentSort={sortConfig} onSort={handleSort} />}
                   {showAgrCol('volumeRemaining') && <SortableHeader label="Volume Remaining (MT)" sortKey="volumeRemaining" currentSort={sortConfig} onSort={handleSort} />}
@@ -20608,6 +20641,7 @@ export default function App() {
                       {showAgrCol('paymentTerms') && <td className="p-3 text-xs border-r border-[#141414]/10">{a.paymentTerms || '—'}</td>}
                       {showAgrCol('marginCadMt') && <td className="p-3 text-xs border-r border-[#141414]/10 font-mono">{a.marginCadMt ? `$${fmtN(a.marginCadMt, 2)}` : '—'}</td>}
                       {showAgrCol('oceanFreightUsdMt') && <td className="p-3 text-xs border-r border-[#141414]/10 font-mono">{a.oceanFreightUsdMt ? `USD $${fmtN(a.oceanFreightUsdMt, 2)}` : '—'}</td>}
+                      {showAgrCol('customCharges') && <td className="p-3 text-xs border-r border-[#141414]/10">{customChargesText({ customCharges: a.customCharges }) || '—'}</td>}
                       {showAgrCol('originalVolume') && <td className="p-3 text-xs border-r border-[#141414]/10">{fmtN(a.originalVolume, 2)}</td>}
                       {showAgrCol('volumeContracted') && <td className="p-3 text-xs font-bold border-r border-[#141414]/10">
                         <button
@@ -21522,7 +21556,7 @@ export default function App() {
                   </select>
                   {sel && (
                     <div className="text-[10px] opacity-70 leading-relaxed">
-                      Margin <b>{sel.marginCadMt ? `CAD $${fmtN(sel.marginCadMt, 2)}/MT` : '—'}</b> · Ocean Freight <b>{sel.oceanFreightUsdMt ? `USD $${fmtN(sel.oceanFreightUsdMt, 2)}/MT` : '—'}</b> · Yield / Loss <b>{agreementYieldLoss(sel)}</b>{sel.origin ? <> · Origin <b>{sel.origin}</b></> : null}{sel.shippingTerms ? <> · <b>{sel.shippingTerms}</b></> : null}{sel.paymentTerms ? <> · <b>{sel.paymentTerms}</b></> : null} · {(sel.products || []).length} product{(sel.products || []).length === 1 ? '' : 's'}
+                      Margin <b>{sel.marginCadMt ? `CAD $${fmtN(sel.marginCadMt, 2)}/MT` : '—'}</b> · Ocean Freight <b>{sel.oceanFreightUsdMt ? `USD $${fmtN(sel.oceanFreightUsdMt, 2)}/MT` : '—'}</b> · Yield / Loss <b>{agreementYieldLoss(sel)}</b>{sel.origin ? <> · Origin <b>{sel.origin}</b></> : null}{sel.shippingTerms ? <> · <b>{sel.shippingTerms}</b></> : null}{sel.paymentTerms ? <> · <b>{sel.paymentTerms}</b></> : null}{customChargesText({ customCharges: sel.customCharges }) ? <> · Charges <b>{customChargesText({ customCharges: sel.customCharges })}/MT</b></> : null} · {(sel.products || []).length} product{(sel.products || []).length === 1 ? '' : 's'}
                       {selLeft !== null && <> · <b className={selLeft < (config.volumeMt || 0) ? 'text-red-700' : ''}>{fmtN(selLeft, 2)} MT</b> left to book</>}
                     </div>
                   )}
@@ -22013,6 +22047,9 @@ export default function App() {
               {config.isPalletCharge && (
                 <DataRow label={`Pallet Charge (${calculations.currencySymbol}/MT) — ${config.palletType || 'Standard'}`} value={`${fmtN(calculations.palletCharge, 2)}`} />
               )}
+              {calculations.customCharges.map(ch => (
+                <React.Fragment key={ch.id}><DataRow label={`Custom Charge — ${ch.label || 'Charge'} (${calculations.currencySymbol}/MT, agreement)`} value={`${fmtN(ch.amount, 2)}`} /></React.Fragment>
+              ))}
               {(config.paymentTerms || customers.find(c => c.name === customer)?.defaultPaymentTerms) && (
                 <DataRow label="Payment Terms" value={`${config.paymentTerms || customers.find(c => c.name === customer)?.defaultPaymentTerms || ''}`} />
               )}
@@ -24688,6 +24725,12 @@ export default function App() {
                         <td className="px-4 py-2 opacity-70">Pallet Charge</td>
                         <td className="px-4 py-2 text-right font-bold">{config.isPalletCharge ? `${calculations.currencySymbol} $${fmtN(calculations.palletCharge, 2)}/MT` : '—'}</td>
                       </tr>
+                      {calculations.customCharges.length > 0 && (
+                        <tr>
+                          <td className="px-4 py-2 opacity-70">Custom Charges (agreement)</td>
+                          <td className="px-4 py-2 text-right font-bold" colSpan={3}>{calculations.customCharges.map(ch => `${ch.label || 'Charge'} CAD $${fmtN(ch.amountCadMt, 2)}`).join(', ')}{calculations.currencySymbol === 'USD' ? ` = USD $${fmtN(calculations.customChargesTotal, 2)}/MT` : '/MT'}</td>
+                        </tr>
+                      )}
                       {config.origin === 'Vancouver' && (
                         <tr>
                           <td className="px-4 py-2 opacity-70">Supply Chain Cost</td>
@@ -29076,6 +29119,57 @@ export default function App() {
                   >
                     <Plus size={12} /> Add Product
                   </button>
+                </div>
+
+                {/* Custom charges — the same as a contract's (CAD/MT, added to the price per MT) */}
+                <div className="bg-[#F5F5F5] p-4 border border-[#141414]/10 space-y-3">
+                  <div className="text-[10px] uppercase font-bold opacity-50 border-b border-[#141414]/10 pb-2">Custom Charges (CAD/MT)</div>
+                  <p className="text-[10px] opacity-50">Added to the price per MT of contracts booked under this agreement (÷ FX on a USD contract): picking it on the Customer Quote adds them to the quoted price, and on Edit Contract adds them to the contract. Rows without an amount are dropped on Save.</p>
+                  {(() => {
+                    const list = ea.customCharges || [];
+                    const setList = (next: CustomCharge[]) => set({ customCharges: next });
+                    const total = list.reduce((sum, x) => sum + (Number(x.amountCadMt) || 0), 0);
+                    return (
+                      <div className="space-y-1.5">
+                        {list.map((ch, i) => (
+                          <div key={ch.id} className="flex gap-2 items-center">
+                            <input
+                              type="text"
+                              value={ch.label}
+                              onChange={(e) => setList(list.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)))}
+                              placeholder="What it's for, e.g. BonSucro"
+                              className="flex-1 bg-white border border-[#141414] p-2 text-xs focus:outline-none placeholder:text-gray-400 placeholder:italic"
+                            />
+                            <div className="relative w-44">
+                              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[10px] font-bold opacity-50 pointer-events-none">CAD $</span>
+                              <DecimalInput
+                                value={ch.amountCadMt || undefined}
+                                onValue={(v) => setList(list.map((x, j) => (j === i ? { ...x, amountCadMt: v ?? 0 } : x)))}
+                                placeholder="0.00"
+                                className="w-full bg-white border border-[#141414] p-2 pl-14 text-xs font-mono text-right focus:outline-none placeholder:text-gray-400"
+                              />
+                            </div>
+                            <span className="text-[10px] opacity-50 w-6">/MT</span>
+                            <button type="button" onClick={() => setList(list.filter((_, j) => j !== i))} className="p-2 border border-[#141414] hover:bg-red-500 hover:text-white" title="Remove this charge">
+                              <X size={12} />
+                            </button>
+                          </div>
+                        ))}
+                        <div className="flex items-center justify-between gap-3 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => setList([...list, { id: `CC-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, label: '', amountCadMt: 0 }])}
+                            className="px-3 py-1.5 border border-[#141414] text-[10px] font-bold uppercase bg-white hover:bg-[#141414] hover:text-[#E4E3E0] flex items-center gap-1"
+                          >
+                            <Plus size={10} /> Add charge
+                          </button>
+                          {list.length > 0
+                            ? <span className="text-[10px] opacity-60">Total CAD ${fmtN(total, 2)}/MT, added to the price per MT.</span>
+                            : <span className="text-[10px] opacity-50">None. Add one for e.g. a BonSucro charge.</span>}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <div className="space-y-1">
