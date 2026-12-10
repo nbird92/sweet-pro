@@ -20,7 +20,7 @@ interface Props {
   /** The customer's credit limits, in their default currency. */
   creditLimit?: number;
   insuredCreditLimit?: number;
-  /** The customer's default currency (the limits' currency). */
+  /** The customer's default currency (the limits' currency); CAD when not set. */
   currency?: string;
 }
 
@@ -99,6 +99,12 @@ const CreditRow = ({ label, limit, balance, cur }: { label: string; limit?: numb
 
 export default function CustomerReceivablesTab({ invoices, receivables, statusOf, currencyOf, onOpenReceipt, creditLimit, insuredCreditLimit, currency }: Props) {
   const today = new Date().toISOString().slice(0, 10);
+  // The limits' currency: the customer's default, CAD when none is set (as Edit
+  // Customer labels it) — so no amount here is ever shown without a currency.
+  const limitCur = (currency || '').trim().toUpperCase() || 'CAD';
+  const invCur = (inv?: Invoice) => (inv && currencyOf?.(inv)) || limitCur;
+  /** A receipt's currency: its own, else the invoice it paid. */
+  const receiptCur = (p: { r: AccountReceivable; invs: Invoice[] }) => (p.r.currency || '').trim() || invCur(p.invs[0]);
   const thisYear = +today.slice(0, 4);
 
   // Invoice number (and merged numbers) → the customer's invoice.
@@ -142,7 +148,7 @@ export default function CustomerReceivablesTab({ invoices, receivables, statusOf
   const paidInvoices = new Set<string>();
   let daysSum = 0, daysN = 0;
   for (const p of inYear) {
-    const cur = p.r.currency || '';
+    const cur = receiptCur(p);
     totalByCur.set(cur, (totalByCur.get(cur) || 0) + p.applied);
     const mo = +(p.r.date || '').slice(5, 7) - 1;
     if (mo >= 0 && mo < 12) {
@@ -173,24 +179,21 @@ export default function CustomerReceivablesTab({ invoices, receivables, statusOf
   for (const inv of invoices) {
     const st = statusOf(inv);
     if (st !== 'Sent' && st !== 'Outstanding') continue;
-    const cur = currencyOf?.(inv) || '';
+    const cur = invCur(inv);
     const due = Math.max(0, (inv.amount || 0) - (appliedByInv.get(inv.id) || 0));
     openN++;
     openByCur.set(cur, (openByCur.get(cur) || 0) + due);
     if (st === 'Outstanding') { overdueN++; overdueByCur.set(cur, (overdueByCur.get(cur) || 0) + due); }
   }
-  // Credit: the open balance in the limits' currency (the customer's default;
-  // when no invoice carries a currency, all of it).
-  const limitCur = (currency || '').toUpperCase();
-  const creditBalance = limitCur && openByCur.has(limitCur)
-    ? openByCur.get(limitCur) || 0
-    : [...openByCur.entries()].filter(([c]) => !c || !limitCur || c === limitCur).reduce((s, [, v]) => s + v, 0);
-  const otherCurOpen = [...openByCur.entries()].filter(([c, v]) => limitCur && c && c !== limitCur && Math.abs(v) >= 0.005);
+  // Credit: only the open balance in the limits' currency is compared; other
+  // currencies are listed, never added in.
+  const creditBalance = openByCur.get(limitCur) || 0;
+  const otherCurOpen = [...openByCur.entries()].filter(([c, v]) => c !== limitCur && Math.abs(v) >= 0.005);
 
   const lastMonth = isYtd ? +today.slice(5, 7) : 12;
   // Currencies paid in this year (the customer's default first) — a column each.
   const yearCurrencies = [...totalByCur.keys()].sort((a, b) =>
-    (a === (currency || '').toUpperCase() ? -1 : b === (currency || '').toUpperCase() ? 1 : a.localeCompare(b)));
+    (a === limitCur ? -1 : b === limitCur ? 1 : a.localeCompare(b)));
   const selectCls = 'px-3 py-1.5 border border-[#141414] bg-white text-xs focus:outline-none';
 
   return (
@@ -295,7 +298,7 @@ export default function CustomerReceivablesTab({ invoices, receivables, statusOf
                           <ExternalLink size={10} className="opacity-40 group-hover:opacity-100" />
                         </button>
                       </td>
-                      <td className="p-2 text-right font-mono whitespace-nowrap">{p.r.currency} {money(p.applied)}</td>
+                      <td className="p-2 text-right font-mono whitespace-nowrap">{receiptCur(p)} {money(p.applied)}</td>
                     </tr>
                   ))}
                 </tbody>
