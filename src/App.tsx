@@ -23730,6 +23730,15 @@ export default function App() {
                 >
                   <Truck size={14} /> {invShipment ? 'Edit Shipment' : 'Create Shipment'}
                 </button>
+                {/* The invoice's document package (same as the table's Files action);
+                    the preview opens over this menu. */}
+                <button
+                  onClick={() => handleGenerateDocumentPackageForInvoice(inv)}
+                  title="View this invoice's document package"
+                  className="px-4 py-2 border border-[#141414] text-xs font-bold uppercase flex items-center gap-2 transition-colors hover:bg-[#141414] hover:text-[#E4E3E0]"
+                >
+                  <Files size={14} /> View Documents
+                </button>
                 <button
                   onClick={() => { openInvoiceForEdit(inv); setViewingInvoiceCard(null); }}
                   className="px-4 py-2 bg-[#141414] text-[#E4E3E0] text-xs font-bold uppercase flex items-center gap-2 hover:bg-opacity-80 transition-colors"
