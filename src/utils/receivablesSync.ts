@@ -13,7 +13,7 @@
 
 import type { AccountReceivable, Invoice, ReceivableLine } from '../types';
 import { parseCSV } from './googleSheetsSync';
-import { extractFolderId, fetchTabFromSheet, listFolderSpreadsheets, listSheetTabs, stripUndefined, type ColumnMap, type ConfiguredTab, type SheetImportConfig } from './googleOrderSheetSync';
+import { extractFolderIds, fetchTabFromSheet, fetchWorkbookTabs, listFolderSpreadsheets, listSheetTabs, stripUndefined, type ColumnMap, type ConfiguredTab, type SheetImportConfig } from './googleOrderSheetSync';
 
 export const RECEIVABLE_FIELDS: Array<{ key: keyof ColumnMap; label: string; required?: boolean }> = [
   { key: 'arCompany', label: 'Company', required: true },
@@ -38,6 +38,9 @@ export const DEFAULT_RECEIVABLE_IMPORT_CONFIG: SheetImportConfig = {
   name: 'Receipt of Funds',
   sheetId: '1GauCi4VZiO3OiPoDWsF7DV7Uxa-wz_3Dp6b7cwLTf8o',
   allTabs: true,
+  // The year folders (month folders › Receipt of Funds workbooks): 2025, 2026.
+  folderUrl: 'https://drive.google.com/drive/folders/12tEkp-n9REUU4xoIk2J0fCrCmi8OXy68\nhttps://drive.google.com/drive/folders/1yNfbd1AMUC9P21U1Gn8bdOGS9BErsB-A',
+  folderNameFilter: 'Receipt of Funds',
   tabs: [{ tabName: '2753 12-01-2025', columns: { ...DEFAULT_RECEIVABLE_COLUMNS } }],
 };
 
@@ -271,74 +274,114 @@ const comparable = (r: AccountReceivable) => {
  *  folder) and diffs them against the stored receipts. */
 export async function syncReceivablesFromConfig(
   cfg: SheetImportConfig,
-  opts: { existing: AccountReceivable[]; who?: string; onProgress?: (done: number, total: number) => void },
+  opts: { existing: AccountReceivable[]; who?: string; onProgress?: (done: number, total: number, unit: 'tabs' | 'workbooks') => void },
 ): Promise<ReceivableSyncResult> {
   const template: ConfiguredTab = cfg.tabs[0] || { tabName: '', columns: { ...DEFAULT_RECEIVABLE_COLUMNS } };
-  type ToRead = { sheetId: string; book: string; tab: ConfiguredTab; preferDetected: boolean };
-  let toRead: ToRead[] = [];
   const errors: string[] = [];
-  const folderId = extractFolderId(cfg.folderUrl || '');
+  const tabsRead: ReceivableSyncResult['tabsRead'] = [];
+  const tabsSkipped: ReceivableSyncResult['tabsSkipped'] = [];
+  // Results in reading order: one list per tab.
+  const parsed: Array<{ order: number; records: AccountReceivable[] }> = [];
+  const labelOrder = new Map<string, number>();
+  const take = (order: number, label: string, rows: string[][], tab: ConfiguredTab, sheetId: string, preferDetected: boolean) => {
+    const res = parseReceivablesTab(rows, tab, sheetId, preferDetected);
+    parsed.push({ order, records: res.records });
+    labelOrder.set(label, order);
+    if (res.reason) tabsSkipped.push({ tab: label, reason: res.reason });
+    else if (!res.records.length) tabsSkipped.push({ tab: label, reason: 'no receipts' });
+    else tabsRead.push({ tab: label, receipts: res.records.length });
+  };
+  const runPool = async (n: number, size: number, job: (i: number) => Promise<void>) => {
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(size, n) }, async () => {
+      while (next < n) { const i = next++; await job(i); }
+    }));
+  };
+
+  const folderIds = extractFolderIds(cfg.folderUrl || '');
   let workbooks: string[];
-  if (folderId) {
-    // Every Google Sheet in the folder, every tab (tabs without a Company header are skipped).
-    const { files, serviceAccount } = await listFolderSpreadsheets(folderId);
-    if (!files.length) {
-      throw new Error(`No Google Sheets found in that Drive folder. Share the folder with ${serviceAccount || 'the service account'} as a Viewer (Excel files must be saved as Google Sheets), then try again.`);
+  if (folderIds.length || cfg.allTabs) {
+    // Whole workbooks, every tab in one request each (tabs without a Company
+    // header — templates, summaries — are skipped).
+    let books: Array<{ sheetId: string; book: string; own: boolean }>;
+    if (folderIds.length) {
+      // Each folder (e.g. one per year) and its month folders. A folder that
+      // can't be opened is reported; the others are still read.
+      const files: Array<{ id: string; name: string; path: string }> = [];
+      const seen = new Set<string>();
+      let serviceAccount = '';
+      for (const id of folderIds) {
+        try {
+          const res = await listFolderSpreadsheets(id);
+          serviceAccount = res.serviceAccount || serviceAccount;
+          for (const f of res.files) {
+            if (seen.has(f.id)) continue;
+            seen.add(f.id);
+            files.push({ ...f, path: res.folderName ? `${res.folderName} › ${f.path}` : f.path });
+          }
+        } catch (e) {
+          errors.push(`Folder ${folderIds.length > 1 ? folderIds.indexOf(id) + 1 : ''}: ${e instanceof Error ? e.message : String(e)}`.replace('Folder :', 'Folder:'));
+        }
+      }
+      if (!files.length) {
+        if (errors.length) throw new Error(errors.join('\n'));
+        throw new Error(`No Google Sheets found in ${folderIds.length > 1 ? 'those Drive folders' : 'that Drive folder'} or their subfolders. Share ${folderIds.length > 1 ? 'them' : 'it'} with ${serviceAccount || 'the service account'} as a Viewer (Excel files must be saved as Google Sheets), then try again.`);
+      }
+      const filter = (cfg.folderNameFilter ?? 'Receipt of Funds').trim().toLowerCase();
+      const picked = filter ? files.filter(f => f.name.toLowerCase().includes(filter)) : files;
+      if (!picked.length) {
+        throw new Error(`None of the ${files.length} Google Sheets in that folder has "${cfg.folderNameFilter ?? 'Receipt of Funds'}" in its name. Change the file-name filter, or clear it to read every Sheet.`);
+      }
+      books = picked.map(f => ({ sheetId: f.id, book: f.path || f.name, own: false }));
+    } else {
+      books = [{ sheetId: cfg.sheetId, book: '', own: true }];
     }
-    workbooks = files.map(f => f.name);
-    const lists = await Promise.all(files.map(f => listSheetTabs(f.id).then(names => ({ f, names }), (e: unknown) => {
-      errors.push(`${f.name}: ${e instanceof Error ? e.message : String(e)}`);
-      return { f, names: [] as string[] };
-    })));
-    for (const { f, names } of lists) {
-      for (const n of names) toRead.push({ sheetId: f.id, book: f.name, tab: { ...template, tabName: n, headerRow: undefined }, preferDetected: true });
-    }
-  } else if (cfg.allTabs) {
-    workbooks = [cfg.sheetId];
-    const names = await listSheetTabs(cfg.sheetId);
-    toRead = names.map(n => {
-      const own = cfg.tabs.find(t => t.tabName === n);
-      return own
-        ? { sheetId: cfg.sheetId, book: '', tab: own, preferDetected: false }
-        : { sheetId: cfg.sheetId, book: '', tab: { ...template, tabName: n, headerRow: undefined }, preferDetected: true };
+    workbooks = books.map(b => b.book || b.sheetId);
+    let done = 0;
+    opts.onProgress?.(0, books.length, 'workbooks');
+    // Two workbooks at a time keeps under Google's per-minute read quota.
+    await runPool(books.length, 2, async (bi) => {
+      const b = books[bi];
+      try {
+        const tabs = await fetchWorkbookTabs(b.sheetId);
+        tabs.forEach((t, ti) => {
+          const own = b.own ? cfg.tabs.find(c => c.tabName === t.title) : undefined;
+          const tab = own || { ...template, tabName: t.title, headerRow: undefined };
+          take(bi * 1000 + ti, b.book ? `${b.book} › ${t.title}` : t.title, parseCSV(t.csv), tab, b.sheetId, !own);
+        });
+      } catch (e) {
+        errors.push(`${b.book || 'Workbook'}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      opts.onProgress?.(++done, books.length, 'workbooks');
     });
   } else {
     workbooks = [cfg.sheetId];
-    toRead = cfg.tabs.filter(t => (t.tabName || '').trim()).map(t => ({ sheetId: cfg.sheetId, book: '', tab: t, preferDetected: false }));
-  }
-  const label = (t: ToRead) => (t.book ? `${t.book} › ${t.tab.tabName}` : t.tab.tabName);
-
-  const tabsRead: ReceivableSyncResult['tabsRead'] = [];
-  const tabsSkipped: ReceivableSyncResult['tabsSkipped'] = [];
-  const parsed: Array<AccountReceivable[]> = new Array(toRead.length);
-  // A few tabs at a time — a month is ~22 daily tabs.
-  let next = 0, done = 0;
-  opts.onProgress?.(0, toRead.length);
-  const worker = async () => {
-    while (next < toRead.length) {
-      const i = next++;
-      const t = toRead[i];
+    const tabs = cfg.tabs.filter(t => (t.tabName || '').trim());
+    let done = 0;
+    opts.onProgress?.(0, tabs.length, 'tabs');
+    await runPool(tabs.length, 4, async (i) => {
+      const t = tabs[i];
       try {
-        const rows = parseCSV(await fetchTabFromSheet(t.sheetId, t.tab.tabName));
-        const res = parseReceivablesTab(rows, t.tab, t.sheetId, t.preferDetected);
-        parsed[i] = res.records;
-        if (res.reason) tabsSkipped.push({ tab: label(t), reason: res.reason });
-        else if (!res.records.length) tabsSkipped.push({ tab: label(t), reason: 'no receipts' });
-        else tabsRead.push({ tab: label(t), receipts: res.records.length });
+        take(i, t.tabName, parseCSV(await fetchTabFromSheet(cfg.sheetId, t.tabName)), t, cfg.sheetId, false);
       } catch (e) {
-        parsed[i] = [];
-        errors.push(`${label(t)}: ${e instanceof Error ? e.message : String(e)}`);
+        errors.push(`${t.tabName}: ${e instanceof Error ? e.message : String(e)}`);
       }
-      opts.onProgress?.(++done, toRead.length);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(5, toRead.length) }, worker));
-  const order = new Map(toRead.map((t, i) => [label(t), i] as const));
-  tabsRead.sort((a, b) => (order.get(a.tab) ?? 0) - (order.get(b.tab) ?? 0));
+      opts.onProgress?.(++done, tabs.length, 'tabs');
+    });
+  }
+  // Reads finish out of order — put the results back in workbook/tab order.
+  parsed.sort((a, b) => a.order - b.order);
+  tabsRead.sort((a, b) => (labelOrder.get(a.tab) ?? 0) - (labelOrder.get(b.tab) ?? 0));
 
-  // The same receipt on two tabs (carried over a weekend) is one record — the later tab wins.
+  // The same receipt on two tabs (carried over a weekend) is one record — the
+  // one dated later wins (then the later tab).
   const byId = new Map<string, AccountReceivable>();
-  for (const list of parsed) for (const r of list || []) byId.set(r.id, r);
+  for (const p of parsed) {
+    for (const r of p.records) {
+      const prev = byId.get(r.id);
+      if (!prev || (r.date || '') >= (prev.date || '')) byId.set(r.id, r);
+    }
+  }
 
   const existingById = new Map(opts.existing.map(r => [r.id, r] as const));
   const now = new Date().toISOString();

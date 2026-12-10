@@ -85,7 +85,7 @@ import { generateCoaPdf, isLiquidSugar, resolveCoaSugarType } from './coaPdf';
 import { generateDocumentPackagePdf } from './documentPackagePdf';
 import { sendGmail, idempotencyKey } from './utils/sendEmail';
 import type { EmailDocumentType, CustomerImportRules, ShipToImportRules, QuoteTimeframe, Agreement, AgreementProduct, AccountReceivable } from './types';
-import { extractFolderId } from './utils/googleOrderSheetSync';
+import { extractFolderIds } from './utils/googleOrderSheetSync';
 import { RECEIVABLE_FIELDS, DEFAULT_RECEIVABLE_IMPORT_CONFIG, autoDetectReceivableColumns, fetchReceivablesPreview, syncReceivablesFromConfig, buildReceivablePaymentIndex, invoicePayment, invoicesToMarkPaid, looksLikeInvoiceRef, invoiceRefKey, receiptCiCode, INVOICE_STATUS_OPTIONS, type ReceivableSyncResult } from './utils/receivablesSync';
 // Full-page components are code-split (React.lazy) so their code loads only when
 // the page is first opened, shrinking the initial bundle. Rendered inside one
@@ -26009,7 +26009,7 @@ export default function App() {
                 setReceivableSyncProgress('');
                 const preview = await syncReceivablesFromConfig(toRun, {
                   existing: accountsReceivable, who: user?.displayName || user?.email || undefined,
-                  onProgress: (done, total) => setReceivableSyncProgress(total ? `Reading ${done}/${total} tabs…` : ''),
+                  onProgress: (done, total, unit) => setReceivableSyncProgress(total ? `Reading ${done}/${total} ${unit}…` : ''),
                 });
                 setReceivableMarkPaid(true);
                 setReceivableSyncPreview(preview);
@@ -26105,19 +26105,32 @@ export default function App() {
 
                   {syncMode === 'receivables' && (
                     <div className="space-y-1">
-                      <label className="text-[10px] uppercase font-bold opacity-50">Google Drive Folder URL (optional)</label>
-                      <input
-                        type="text"
+                      <label className="text-[10px] uppercase font-bold opacity-50">Google Drive Folder URLs (optional, one per line)</label>
+                      <textarea
                         value={cfg.folderUrl || ''}
                         onChange={(e) => updateCfg({ folderUrl: e.target.value || undefined })}
-                        placeholder="https://drive.google.com/drive/folders/…"
-                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm font-mono outline-none focus:bg-white"
+                        placeholder={'https://drive.google.com/drive/folders/… (2025)\nhttps://drive.google.com/drive/folders/… (2026)'}
+                        rows={Math.min(5, Math.max(2, (cfg.folderUrl || '').split('\n').length))}
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-xs font-mono outline-none focus:bg-white resize-y"
                       />
                       <div className="text-[10px] opacity-60">
-                        {extractFolderId(cfg.folderUrl || '')
-                          ? <>Imports <b>every Google Sheet in this folder</b> (all the monthly Receipt of Funds workbooks), every tab — the Sheets URL above is then ignored. The folder must be shared with the app's service account (Viewer), and the Google Drive API enabled for it.</>
-                          : 'Leave blank to import only the workbook above. Paste a folder link to import every Receipt of Funds workbook in it.'}
+                        {extractFolderIds(cfg.folderUrl || '').length
+                          ? <>Imports <b>every matching Google Sheet in {extractFolderIds(cfg.folderUrl || '').length > 1 ? `these ${extractFolderIds(cfg.folderUrl || '').length} folders` : 'this folder'} and their subfolders</b> (e.g. 2025 › Dec › Receipt of Funds Dec 2025), every tab — the Sheets URL above is then ignored. Each folder must be shared with the app's service account (Viewer).</>
+                          : 'Leave blank to import only the workbook above. Paste folder links (e.g. one per year) to import every Receipt of Funds workbook in them and their month folders.'}
                       </div>
+                      {extractFolderIds(cfg.folderUrl || '').length > 0 && (
+                        <div className="flex items-center gap-2 pt-1">
+                          <label className="text-[10px] uppercase font-bold opacity-50 whitespace-nowrap">File name contains</label>
+                          <input
+                            type="text"
+                            value={cfg.folderNameFilter ?? 'Receipt of Funds'}
+                            onChange={(e) => updateCfg({ folderNameFilter: e.target.value })}
+                            placeholder="(every Sheet)"
+                            className="flex-1 bg-[#F5F5F5] border border-[#141414] px-2 py-1.5 text-xs outline-none focus:bg-white"
+                            title="Only Sheets whose name contains this are read. Clear it to read every Sheet in the folder."
+                          />
+                        </div>
+                      )}
                     </div>
                   )}
                   {syncMode === 'receivables' && (

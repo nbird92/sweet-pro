@@ -1155,6 +1155,9 @@ export interface SheetImportConfig {
   /** Accounts Receivable: a Google Drive folder URL — every Google Sheet in it
    *  (the monthly Receipt of Funds workbooks) is read, every tab. */
   folderUrl?: string;
+  /** Only Sheets whose name contains this (case-insensitive); empty = every Sheet.
+   *  Unset = "Receipt of Funds". */
+  folderNameFilter?: string;
 }
 
 /** Folder id from a Drive folder URL (…/drive/folders/<id>, …/u/0/folders/<id>) or a bare id. */
@@ -1166,9 +1169,15 @@ export function extractFolderId(url: string): string | null {
   return /^[a-zA-Z0-9_-]{15,}$/.test(t) ? t : null;
 }
 
+/** Every folder id in a block of text (several links, one per line / comma). */
+export function extractFolderIds(text: string): string[] {
+  const ids = (text || '').split(/[\s,]+/).map(extractFolderId).filter((x): x is string => !!x);
+  return [...new Set(ids)];
+}
+
 /** The Google Sheets in a Drive folder, by name, via the service account (which
  *  must be able to see the folder). `serviceAccount` is the email to share with. */
-export async function listFolderSpreadsheets(folderId: string): Promise<{ files: Array<{ id: string; name: string }>; serviceAccount: string }> {
+export async function listFolderSpreadsheets(folderId: string): Promise<{ files: Array<{ id: string; name: string; path: string }>; folderName: string; serviceAccount: string }> {
   const params = new URLSearchParams({ folder: folderId });
   const headers: Record<string, string> = {};
   const accessKey = (import.meta as any).env?.VITE_APP_ACCESS_KEY;
@@ -1181,7 +1190,35 @@ export async function listFolderSpreadsheets(folderId: string): Promise<{ files:
   }
   const body = await res.json().catch(() => null);
   if (!res.ok || !body || !Array.isArray(body.files)) throw new Error(`Couldn't list the Drive folder: ${body?.error || `HTTP ${res.status}`}`);
-  return { files: body.files.map((f: any) => ({ id: String(f.id), name: String(f.name || '') })), serviceAccount: String(body.serviceAccount || '') };
+  return {
+    files: body.files.map((f: any) => ({ id: String(f.id), name: String(f.name || ''), path: String(f.path || f.name || '') })),
+    folderName: String(body.folderName || ''),
+    serviceAccount: String(body.serviceAccount || ''),
+  };
+}
+
+/** Every visible tab of a workbook in one request (service account), as CSV.
+ *  Waits and retries when Google's per-minute read quota is hit. */
+export async function fetchWorkbookTabs(sheetId: string): Promise<Array<{ title: string; csv: string }>> {
+  const params = new URLSearchParams({ sheetId, list: '1', all: '1' });
+  const headers: Record<string, string> = {};
+  const accessKey = (import.meta as any).env?.VITE_APP_ACCESS_KEY;
+  if (accessKey) headers['x-access-key'] = accessKey;
+  for (let attempt = 0; ; attempt++) {
+    let res: Response;
+    try {
+      res = await fetch(`/api/sheet-tab?${params.toString()}`, { headers });
+    } catch (e) {
+      throw new Error(`Couldn't read the workbook (${e instanceof Error ? e.message : String(e)}).`);
+    }
+    if (res.status === 429 && attempt < 4) {
+      await new Promise(r => setTimeout(r, 20000 * (attempt + 1)));
+      continue;
+    }
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body || !Array.isArray(body.tabs)) throw new Error(body?.error || `HTTP ${res.status}`);
+    return body.tabs.map((t: any) => ({ title: String(t?.title || ''), csv: String(t?.csv || '') }));
+  }
 }
 
 /** The workbook's tab names, in order (hidden tabs left out), via the
