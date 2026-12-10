@@ -28,10 +28,27 @@ const dayNum = (s?: string) => {
   return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) / 86400000 : NaN;
 };
 
-const Stat = ({ label, value, sub }: { label: string; value: string; sub?: string }) => (
+/** Summary-card amounts: whole dollars, one line per currency, the code small
+ *  in front — so a figure always fits its card (exact cents are in the tables). */
+const StatMoney = ({ m }: { m: Map<string, number> }) => {
+  const rows = [...m.entries()].filter(([, v]) => Math.abs(v) >= 0.005);
+  if (!rows.length) return <>—</>;
+  return (
+    <>
+      {rows.map(([c, v]) => (
+        <div key={c} className="whitespace-nowrap">
+          {c && <span className="text-[10px] font-bold opacity-50 mr-1 align-middle">{c}</span>}
+          ${Math.round(v).toLocaleString()}
+        </div>
+      ))}
+    </>
+  );
+};
+
+const Stat = ({ label, value, sub }: { label: string; value: React.ReactNode; sub?: string }) => (
   <div className="border border-[#141414] bg-white p-3 min-w-0">
-    <div className="text-[10px] uppercase tracking-widest font-bold opacity-50">{label}</div>
-    <div className="text-lg font-bold font-mono mt-1 truncate" title={value}>{value}</div>
+    <div className="text-[10px] uppercase tracking-widest font-bold opacity-50 truncate" title={label}>{label}</div>
+    <div className="text-base font-bold font-mono mt-1 leading-snug break-words">{value}</div>
     {sub && <div className="text-[10px] opacity-50 mt-0.5">{sub}</div>}
   </div>
 );
@@ -123,12 +140,12 @@ export default function CustomerReceivablesTab({ invoices, receivables, statusOf
       </div>
 
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
-        <Stat label={isYtd ? 'Paid YTD' : 'Paid'} value={byCurrency(totalByCur)} />
+        <Stat label={isYtd ? 'Paid YTD' : 'Paid'} value={<StatMoney m={totalByCur} />} />
         <Stat label="Receipts" value={String(inYear.length)} />
         <Stat label="Invoices Paid" value={String(paidInvoices.size)} />
         <Stat label="Avg Days to Pay" value={daysN ? String(Math.round(daysSum / daysN)) : '—'} sub="receipt date − invoice date" />
-        <Stat label="Open (Sent + Outstanding)" value={byCurrency(openByCur)} sub={`${openN} invoice${openN === 1 ? '' : 's'}`} />
-        <Stat label="Overdue (Outstanding)" value={byCurrency(overdueByCur)} sub={`${overdueN} invoice${overdueN === 1 ? '' : 's'}`} />
+        <Stat label="Open" value={<StatMoney m={openByCur} />} sub={`Sent + Outstanding · ${openN} invoice${openN === 1 ? '' : 's'}`} />
+        <Stat label="Overdue" value={<StatMoney m={overdueByCur} />} sub={`Outstanding · ${overdueN} invoice${overdueN === 1 ? '' : 's'}`} />
       </div>
 
       {payments.length === 0 ? (
