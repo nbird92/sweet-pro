@@ -95,20 +95,53 @@ export function parseMoney(v: unknown): number | undefined {
 
 const pad2 = (n: string | number) => String(n).padStart(2, '0');
 
-/** "11/28/2025" (M/D/Y), "2025-11-28", a sheet serial → ISO date ('' when blank). */
-export function parseReceivableDate(raw: string): string {
+/** "11/28/2025" (M/D/Y), "2025-11-28", a sheet serial → ISO date ('' when blank
+ *  or not a real date). Year typos ("20225", "0225", "226", "09/172025") are
+ *  repaired against `refYear` (the tab's year): 20YY from the last two digits
+ *  when that is within a year of it, else the tab's year. */
+export function parseReceivableDate(raw: string, refYear?: number): string {
   const s = (raw || '').trim();
   if (!s) return '';
-  let m = s.match(/^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2,4})$/);
-  if (m) { let y = parseInt(m[3], 10); if (y < 100) y += 2000; return `${y}-${pad2(m[1])}-${pad2(m[2])}`; }
+  const ok = (y: number, mo: number, d: number) =>
+    y >= 2000 && y <= 2099 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31 ? `${y}-${pad2(mo)}-${pad2(d)}` : '';
+  const fixYear = (ys: string): number => {
+    const y = parseInt(ys, 10);
+    if (ys.length === 4 && y >= 2000 && y <= 2099) return y;
+    if (ys.length === 2) return 2000 + y;
+    const yy = 2000 + (parseInt(ys.slice(-2), 10) || 0);
+    if (refYear && Math.abs(yy - refYear) <= 1) return yy;
+    return refYear || (ys.length === 4 ? y : NaN);
+  };
+  let m = s.match(/^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2,5})$/);
+  if (m) return ok(fixYear(m[3]), +m[1], +m[2]);
+  m = s.match(/^(\d{1,2})[/\-.](\d{2})(\d{4})$/); // "09/172025"
+  if (m) return ok(fixYear(m[3]), +m[1], +m[2]);
   m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-  if (m) return `${m[1]}-${pad2(m[2])}-${pad2(m[3])}`;
+  if (m) return ok(+m[1], +m[2], +m[3]);
   if (/^\d{5}(\.\d+)?$/.test(s)) {
     const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(parseFloat(s)) * 86400000);
-    return d.toISOString().slice(0, 10);
+    return ok(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
   }
+  if (!/[a-z]/i.test(s)) return '';
   const d = new Date(s);
-  return Number.isNaN(d.getTime()) ? s : d.toISOString().slice(0, 10);
+  return Number.isNaN(d.getTime()) ? '' : ok(d.getFullYear(), d.getMonth() + 1, d.getDate());
+}
+
+/** A receipt date checked against its tab's date: funds are logged within days,
+ *  so a date more than a week after the tab or four months before it is a typo.
+ *  Tries the tab's year (and the year before), then day/month swapped, else
+ *  the tab's date. */
+export function saneReceiptDate(iso: string, tabIso?: string): string {
+  if (!tabIso) return iso;
+  if (!iso) return tabIso;
+  const day = (s: string) => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10)) / 86400000;
+  const t = day(tabIso);
+  const ok = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && day(s) - t <= 7 && t - day(s) <= 120;
+  if (ok(iso)) return iso;
+  const ty = +tabIso.slice(0, 4), mo = iso.slice(5, 7), d = iso.slice(8, 10);
+  const valid = (y: number, m: string, dd: string) => +m >= 1 && +m <= 12 && +dd >= 1 && +dd <= 31 ? `${y}-${m}-${dd}` : '';
+  for (const c of [valid(ty, mo, d), valid(ty - 1, mo, d), valid(ty, d, mo), valid(ty - 1, d, mo)]) if (c && ok(c)) return c;
+  return tabIso;
 }
 
 /** Batch number and date from a tab name like "2753 12-01-2025". */
@@ -124,10 +157,22 @@ export const invoiceRefKey = (s?: string) => String(s || '').toUpperCase().repla
  *  DN2400269, CN2500173) rather than a fee / interest / "On account" line. */
 export const looksLikeInvoiceRef = (s?: string) => /^[A-Z]{1,6}\d{5,}[A-Z0-9]*$/.test(invoiceRefKey(s));
 
-/** The receipt's CI number ("VM - CI2504904" → "CI2504904"), or ''. */
+/** The receipt's CI number ("VM - CI2504904" → "CI2504904", "VP - CVI2501321"
+ *  → "CVI2501321", "VM -C2600746" → "CI2600746"), or ''. */
 export function receiptCiCode(ci?: string): string {
-  const m = String(ci || '').match(/CI\s*-?\s*(\d{5,})/i);
-  return m ? `CI${m[1]}` : '';
+  const m = String(ci || '').match(/(?:^|[^A-Z])(CVI|CI|C)\s*-?\s*(\d{5,})/i);
+  if (!m) return '';
+  const p = m[1].toUpperCase();
+  return `${p === 'C' ? 'CI' : p}${m[2]}`;
+}
+
+/** Short code for the receiving company: "Sucro Can Sourcing LLC" → "SCS",
+ *  "Sucro Trading SRL" → "ST". CI numbers repeat between companies, so the
+ *  record id carries it. */
+export function receivableCompanyCode(company?: string): string {
+  const skip = new Set(['LLC', 'SRL', 'INC', 'LTD', 'CORP', 'CO', 'SA', 'DE', 'CV', 'THE', 'BNY']);
+  const words = String(company || '').toUpperCase().replace(/[^A-Z0-9 ]+/g, ' ').split(/\s+/).filter(w => w && !skip.has(w));
+  return words.map(w => w[0]).join('').slice(0, 6) || 'X';
 }
 
 function hashKey(s: string): string {
@@ -136,12 +181,18 @@ function hashKey(s: string): string {
   return h.toString(36).toUpperCase();
 }
 
-/** Record id: the CI number, else a hash of company + date + amount + first invoice. */
-export function receivableId(r: Pick<AccountReceivable, 'ci' | 'company' | 'date' | 'totalReceived' | 'lines'>): string {
+/** Record id: company code + CI number (AR-SCS-CI2500890), else a hash of the
+ *  receipt's company, currency, date, amount, customer and first invoice. */
+export function receivableId(r: Pick<AccountReceivable, 'ci' | 'company' | 'currency' | 'date' | 'totalReceived' | 'customer' | 'lines'>): string {
+  const co = receivableCompanyCode(r.company);
   const ci = receiptCiCode(r.ci);
-  if (ci) return `AR-${ci}`;
-  return `AR-X${hashKey([r.company, r.date, r.totalReceived, r.lines[0]?.ref || ''].join('|'))}`;
+  if (ci) return `AR-${co}-${ci}`;
+  return `AR-${co}-X${hashKey([r.company, r.currency, r.date, r.totalReceived, r.customer, r.lines[0]?.ref || ''].join('|'))}`;
 }
+
+/** Currency code: accents and stray characters removed ("ÚSD" → "USD"). */
+export const normalizeReceivableCurrency = (s?: string) =>
+  String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z]/g, '');
 
 type Draft = {
   company: string; currency: string; received?: number; applied?: number; difference?: number;
@@ -186,17 +237,19 @@ export function parseReceivablesTab(
     if (!cur) return;
     const d = cur;
     cur = null;
+    // The daily template's blank rows (company + currency, nothing else).
+    if (!d.lines.length && !d.received) return;
     const rec: AccountReceivable = {
       id: '',
       company: d.company,
-      currency: d.currency.toUpperCase(),
+      currency: normalizeReceivableCurrency(d.currency),
       totalReceived: d.received ?? 0,
       totalApplied: d.applied ?? 0,
       ...(d.difference ? { unapplied: d.difference } : {}),
       lines: d.lines,
       customer: d.customer,
       ...(d.notes.length ? { notes: d.notes } : {}),
-      date: parseReceivableDate(d.date) || info.date || '',
+      date: saneReceiptDate(parseReceivableDate(d.date, info.date ? parseInt(info.date.slice(0, 4), 10) : undefined), info.date) || '',
       ci: d.ci,
       ...(d.ciNotes.length ? { ciNotes: d.ciNotes } : {}),
       ...(batch ? { batch } : {}),
@@ -263,7 +316,14 @@ export interface ReceivableSyncResult {
   tabsRead: Array<{ tab: string; receipts: number }>;
   tabsSkipped: Array<{ tab: string; reason: string }>;
   errors: string[];
+  /** Stored records this import replaces: saved under an older id format (now
+   *  re-saved under the new id) or blank template rows from an earlier import. */
+  staleIds: string[];
 }
+
+/** Short stable key from what tells two receipts apart (customer, amount, date). */
+const receiptContentKey = (r: AccountReceivable) =>
+  hashKey([r.customer, r.totalReceived, r.date, r.currency, r.lines[0]?.ref || ''].join('|')).slice(0, 5);
 
 const comparable = (r: AccountReceivable) => {
   const { importedAt: _a, importedBy: _b, updatedAt: _c, sourceTab: _d, sourceSheetId: _e, ...rest } = r;
@@ -328,7 +388,9 @@ export async function syncReceivablesFromConfig(
         throw new Error(`No Google Sheets found in ${folderIds.length > 1 ? 'those Drive folders' : 'that Drive folder'} or their subfolders. Share ${folderIds.length > 1 ? 'them' : 'it'} with ${serviceAccount || 'the service account'} as a Viewer (Excel files must be saved as Google Sheets), then try again.`);
       }
       const filter = (cfg.folderNameFilter ?? 'Receipt of Funds').trim().toLowerCase();
-      const picked = filter ? files.filter(f => f.name.toLowerCase().includes(filter)) : files;
+      // Templates ("FORMAT Receipt of Funds 202X") hold sample rows, not receipts.
+      const isTemplate = (n: string) => /\bformat\b|\btemplate\b|20[0-9]?x\b/i.test(n);
+      const picked = (filter ? files.filter(f => f.name.toLowerCase().includes(filter)) : files).filter(f => !isTemplate(f.name));
       if (!picked.length) {
         throw new Error(`None of the ${files.length} Google Sheets in that folder has "${cfg.folderNameFilter ?? 'Receipt of Funds'}" in its name. Change the file-name filter, or clear it to read every Sheet.`);
       }
@@ -373,17 +435,44 @@ export async function syncReceivablesFromConfig(
   parsed.sort((a, b) => a.order - b.order);
   tabsRead.sort((a, b) => (labelOrder.get(a.tab) ?? 0) - (labelOrder.get(b.tab) ?? 0));
 
-  // The same receipt on two tabs (carried over a weekend) is one record — the
-  // one dated later wins (then the later tab).
-  const byId = new Map<string, AccountReceivable>();
+  // The same receipt on two tabs is one record. Two DIFFERENT receipts with the
+  // same CI (a CI typed twice, or the VM / VP series overlapping) are both
+  // kept: each gets a short content suffix on its id.
+  const groups = new Map<string, AccountReceivable[]>();
   for (const p of parsed) {
     for (const r of p.records) {
-      const prev = byId.get(r.id);
-      if (!prev || (r.date || '') >= (prev.date || '')) byId.set(r.id, r);
+      const g = groups.get(r.id) || [];
+      if (!g.some(x => comparable(x) === comparable(r))) g.push(r);
+      groups.set(r.id, g);
+    }
+  }
+  const byId = new Map<string, AccountReceivable>();
+  const splitIds = new Set<string>();
+  for (const [id, g] of groups) {
+    if (g.length === 1) { byId.set(id, g[0]); continue; }
+    splitIds.add(id);
+    for (const r of g) {
+      let nid = `${id}-${receiptContentKey(r)}`;
+      for (let k = 2; byId.has(nid); k++) nid = `${id}-${receiptContentKey(r)}-${k}`;
+      byId.set(nid, { ...r, id: nid });
     }
   }
 
-  const existingById = new Map(opts.existing.map(r => [r.id, r] as const));
+  // Stored records by id; ones saved under an older id format are matched by
+  // the id they'd get now (and replaced), blank rows from an earlier import go.
+  const existingById = new Map<string, AccountReceivable>();
+  const rekeyed = new Set<string>();
+  const staleIds: string[] = [];
+  for (const r of opts.existing) {
+    if (!(r.lines || []).length && !r.totalReceived) { staleIds.push(r.id); continue; }
+    // Stored under an id that two different receipts now share → replaced by the suffixed ones.
+    if (splitIds.has(r.id)) { staleIds.push(r.id); continue; }
+    // Current format (incl. suffixed ids of a shared CI): matched as-is.
+    if (byId.has(r.id)) { existingById.set(r.id, r); continue; }
+    const nid = receivableId(r);
+    if (nid === r.id) { existingById.set(r.id, r); continue; }
+    if (byId.has(nid)) { staleIds.push(r.id); rekeyed.add(nid); if (!existingById.has(nid)) existingById.set(nid, { ...r, id: nid }); }
+  }
   const now = new Date().toISOString();
   const newRecords: AccountReceivable[] = [];
   const updatedRecords: AccountReceivable[] = [];
@@ -391,10 +480,10 @@ export async function syncReceivablesFromConfig(
   for (const r of byId.values()) {
     const prev = existingById.get(r.id);
     if (!prev) { newRecords.push(stripUndefined({ ...r, importedAt: now, importedBy: opts.who })); continue; }
-    if (comparable({ ...prev, id: r.id }) === comparable(r)) { unchanged++; continue; }
+    if (!rekeyed.has(r.id) && comparable({ ...prev, id: r.id }) === comparable(r)) { unchanged++; continue; }
     updatedRecords.push(stripUndefined({ ...r, importedAt: prev.importedAt || now, importedBy: prev.importedBy || opts.who, updatedAt: now }));
   }
-  return { workbooks, newRecords, updatedRecords, unchanged, tabsRead, tabsSkipped, errors };
+  return { workbooks, newRecords, updatedRecords, unchanged, tabsRead, tabsSkipped, errors, staleIds };
 }
 
 // ── Matching payments to invoices ─────────────────────────────────────────

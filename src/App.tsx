@@ -14414,13 +14414,18 @@ export default function App() {
       return;
     }
     const incoming = [...p.newRecords, ...p.updatedRecords];
-    if (incoming.length) {
+    // Records this import replaces (older id format / blank rows): tombstone
+    // them before dropping from state, else autosave would resurrect them.
+    const stale = new Set((p.staleIds || []).filter(id => !incoming.some(r => r.id === id)));
+    if (stale.size) recordUserDeletes(COLLECTIONS.accountsReceivable, [...stale]);
+    if (incoming.length || stale.size) {
       const byId = new Map(incoming.map(r => [r.id, r] as const));
       setAccountsReceivable(prev => {
-        const seen = new Set(prev.map(r => r.id));
-        return [...prev.map(r => byId.get(r.id) || r), ...incoming.filter(r => !seen.has(r.id))];
+        const kept = prev.filter(r => !stale.has(r.id));
+        const seen = new Set(kept.map(r => r.id));
+        return [...kept.map(r => byId.get(r.id) || r), ...incoming.filter(r => !seen.has(r.id))];
       });
-      saveNow(COLLECTIONS.accountsReceivable, incoming);
+      if (incoming.length) saveNow(COLLECTIONS.accountsReceivable, incoming);
     }
     const paid = markInvoicesPaid(markPaid);
     setReceivableSyncPreview(null);
@@ -25705,6 +25710,9 @@ export default function App() {
                       {p.errors.slice(0, 10).map((e, i) => <div key={i}>{e}</div>)}
                     </div>
                   )}
+                  {(p.staleIds || []).length > 0 && (
+                    <div className="text-[10px] text-amber-800">{p.staleIds.length} stored record{p.staleIds.length === 1 ? '' : 's'} from an earlier import (older format or blank rows) will be replaced.</div>
+                  )}
                   {p.workbooks.length > 1 && (
                     <div className="text-[10px] opacity-60">Workbooks read ({p.workbooks.length}): {p.workbooks.join(' · ')}</div>
                   )}
@@ -25795,7 +25803,7 @@ export default function App() {
                   <button onClick={() => setReceivableSyncPreview(null)} className="px-4 py-2 border border-[#141414] text-[11px] font-bold uppercase hover:bg-white">Cancel</button>
                   <button
                     onClick={() => applyReceivableSync(p, receivableMarkPaid ? toPay : [])}
-                    disabled={!incoming.length && !(receivableMarkPaid && toPay.length)}
+                    disabled={!incoming.length && !(p.staleIds || []).length && !(receivableMarkPaid && toPay.length)}
                     className="px-4 py-2 bg-[#141414] text-[#E4E3E0] text-[11px] font-bold uppercase hover:opacity-80 disabled:opacity-40"
                   >
                     Apply{incoming.length ? ` · save ${incoming.length} receipt${incoming.length === 1 ? '' : 's'}` : ''}{receivableMarkPaid && toPay.length ? ` · ${toPay.length} Paid` : ''}
