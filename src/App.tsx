@@ -11688,6 +11688,8 @@ export default function App() {
   // Accounts Receivable page view state.
   const [arFilter, setArFilter] = useState<'applied' | 'all' | 'unmatched' | 'unapplied'>('applied');
   const [arVisibleCount, setArVisibleCount] = useState(200);
+  // A receipt opened from an invoice's Payments section: the page shows just it.
+  const [arFocusId, setArFocusId] = useState<string | null>(null);
   // What the receipts applied to each invoice number, and invoices by number.
   const receivablePaymentIndex = useMemo(() => buildReceivablePaymentIndex(accountsReceivable), [accountsReceivable]);
   const invoiceByNumberKey = useMemo(() => {
@@ -12988,6 +12990,40 @@ export default function App() {
     for (const c of customers) m.set(c.name, c);
     return m;
   }, [customers]);
+
+  /** An invoice's due date: its own, else invoice date + the customer's payment-terms days. */
+  const invoiceDueDateOf = (i: Invoice): string => {
+    if (i.dueDate) return i.dueDate;
+    const days = parseInt(String(customersByName.get(i.customer)?.defaultPaymentTerms || '').match(/\d+/)?.[0] || '0', 10);
+    if (i.date && days) {
+      const d = new Date(i.date);
+      if (!Number.isNaN(d.getTime())) { d.setDate(d.getDate() + days); return d.toISOString().split('T')[0]; }
+    }
+    return '';
+  };
+  /** The status an invoice shows. Paid and Cancelled (and legacy Credit) are as
+   *  set; any other invoice with an invoice number is Sent until its due date
+   *  passes, then Outstanding — automatically, so it never goes stale. */
+  const invoiceStatusOf = (i: Invoice): string => {
+    const st = (i.status || '').trim();
+    if (/^paid$/i.test(st)) return 'Paid';
+    if (/^cancell?ed$/i.test(st)) return 'Cancelled';
+    if (/^credit/i.test(st)) return st;
+    if (!(i.invoiceNumber || '').trim()) return st;
+    const due = invoiceDueDateOf(i);
+    return due && due < new Date().toISOString().slice(0, 10) ? 'Outstanding' : 'Sent';
+  };
+  /** Pill colours for an invoice status (same look as the order status pill). */
+  const invoiceStatusPill = (st: string) => {
+    switch ((st || '').toLowerCase()) {
+      case 'paid': return 'bg-green-100 text-green-700';
+      case 'sent': return 'bg-blue-100 text-blue-700';
+      case 'outstanding': return 'bg-amber-100 text-amber-700';
+      case 'cancelled': return 'bg-red-100 text-red-700';
+      case 'credit': return 'bg-sky-100 text-sky-800';
+      default: return 'bg-slate-100 text-slate-700';
+    }
+  };
 
   const contractForOrder = (ord: Order): Contract | undefined => {
     const nums = new Set<string>();
@@ -16734,6 +16770,7 @@ export default function App() {
         return { state: pay?.state === 'paid' ? 'paid' : pay?.state === 'partial' ? 'partial' : 'open', inv };
       };
       const term = searchTerm.trim().toLowerCase();
+      const focusRec = arFocusId ? accountsReceivable.find(r => r.id === arFocusId) || null : null;
       let arRows = accountsReceivable;
       if (term) {
         arRows = arRows.filter(r => [r.company, r.currency, r.customer, r.ci, r.date, r.batch, ...(r.notes || []), ...(r.ciNotes || []), ...r.lines.map(l => `${l.ref} ${l.inCad || ''}`)]
@@ -16765,6 +16802,8 @@ export default function App() {
         // Default: newest first, then by CI number.
         return (b.date || '').localeCompare(a.date || '') || (receiptCiCode(b.ci) || b.ci).localeCompare(receiptCiCode(a.ci) || a.ci);
       });
+      // Opened from an invoice's Payments: just that receipt (search / filter set aside).
+      if (focusRec) arRows = [focusRec];
       const visibleAr = arRows.slice(0, arVisibleCount);
       // Summary over the filtered receipts.
       const byCurrency = new Map<string, number>();
@@ -16836,11 +16875,11 @@ export default function App() {
             <BannerButton icon={<CheckCircle2 size={12} />} onClick={markAllPaid} title="Mark every invoice the receipts fully pay as Paid">Mark Paid Invoices</BannerButton>
           </PageBanner>
           <PageToolbar
-            search={{ value: searchTerm, onChange: setSearchTerm, placeholder: 'Search by company, customer, invoice, CI or note…' }}
+            search={{ value: searchTerm, onChange: (v: string) => { setSearchTerm(v); setArFocusId(null); }, placeholder: 'Search by company, customer, invoice, CI or note…' }}
             toolbarRight={<>
               <select
                 value={arFilter}
-                onChange={(e) => { setArFilter(e.target.value as 'applied' | 'all' | 'unmatched' | 'unapplied'); setArVisibleCount(200); }}
+                onChange={(e) => { setArFilter(e.target.value as 'applied' | 'all' | 'unmatched' | 'unapplied'); setArVisibleCount(200); setArFocusId(null); }}
                 className="bg-white border border-[#141414] px-3 py-2 text-[10px] font-bold uppercase outline-none"
                 title="Applied = receipts that pay an invoice in the Invoices table. Received = every receipt."
               >
@@ -16853,6 +16892,16 @@ export default function App() {
             </>}
           />
           <div className="px-6 py-4 space-y-3">
+            {arFocusId && (
+              <div className="flex items-center gap-3 border border-[#141414] bg-[#F5F5F3] px-4 py-2 text-xs">
+                <span>
+                  {focusRec
+                    ? <>Showing receipt <b className="font-mono">{receiptCiCode(focusRec.ci) || focusRec.ci || focusRec.company}</b> · {focusRec.customer} · {focusRec.date}</>
+                    : 'That receipt is no longer stored.'}
+                </span>
+                <button onClick={() => setArFocusId(null)} className="ml-auto px-3 py-1 border border-[#141414] bg-white text-[10px] font-bold uppercase hover:bg-[#141414] hover:text-white">Show all receipts</button>
+              </div>
+            )}
             <div className="flex flex-wrap items-center gap-x-6 gap-y-1 text-[11px]">
               <span><span className="opacity-50 uppercase text-[10px] font-bold mr-1">Received</span>{[...byCurrency.entries()].map(([c, v]) => `${c} ${money(v)}`).join(' · ') || '—'}</span>
               <span className="text-emerald-700"><b>{paidRefs}</b> invoice line{paidRefs === 1 ? '' : 's'} paid</span>
@@ -16994,15 +17043,6 @@ export default function App() {
         setInvoices(prev => prev.map(x => x.id === id ? u : x));
         saveNow(COLLECTIONS.invoices, [u]);
       };
-      const invoiceStatusColor = (st: string) => {
-        switch ((st || '').toLowerCase()) {
-          case 'paid': return '#166534';
-          case 'outstanding': return '#92400e';
-          case 'sent': return '#1e40af';
-          case 'cancelled': return '#991b1b';
-          default: return 'inherit';
-        }
-      };
       const INV_COLS_KEY = 'invoices-table';
       const invAllKeys = INVOICE_COLUMNS.map(c => c[0]);
       const invSavedOrder = (columnOrderStore.get(INV_COLS_KEY) || []).filter(k => invAllKeys.includes(k));
@@ -17028,6 +17068,11 @@ export default function App() {
         columnOrderStore.set(INV_COLS_KEY, keys);
       };
       let filteredInvoices = getSortedAndFilteredData<Invoice>(invoices, ['invoiceNumber', 'mergedInvoiceNumbers', 'bolNumber', 'sourceBolNumber', 'customer', 'product', 'po', 'status']);
+      // Status sorts by the status shown (Sent / Outstanding are worked out).
+      if (sortConfig?.key === 'status') {
+        const dir = sortConfig.direction === 'asc' ? 1 : -1;
+        filteredInvoices = [...filteredInvoices].sort((a, b) => invoiceStatusOf(a).localeCompare(invoiceStatusOf(b)) * dir);
+      }
       // Default order (no column sort chosen): newest invoice date first.
       if (!sortConfig) {
         filteredInvoices = [...filteredInvoices].sort((a, b) =>
@@ -17134,7 +17179,7 @@ export default function App() {
           { header: 'Shipping Terms', key: 'shippingTerms' },
           { header: 'Location', key: 'location' },
         ],
-        rows: invoices.map(inv => ({ ...inv, product: productToShortform(inv.product), lotCode: inv.lotCode || lotCodeFromShipment({ shipmentId: inv.shipmentId, bol: invoiceSheetBol(inv) }) })) as any[],
+        rows: invoices.map(inv => ({ ...inv, status: invoiceStatusOf(inv), product: productToShortform(inv.product), lotCode: inv.lotCode || lotCodeFromShipment({ shipmentId: inv.shipmentId, bol: invoiceSheetBol(inv) }) })) as any[],
       }];
       return (
         <PageShell
@@ -17459,29 +17504,20 @@ export default function App() {
                       </td>
                           ),
                           status: (() => {
-                            // Payments from the Accounts Receivable receipts, under the dropdown.
-                            const pay = invoicePayment(i, receivablePaymentIndex);
-                            const st = i.status || '';
+                            // Pill dropdown only — the payments behind it are in Invoice Details.
+                            const st = invoiceStatusOf(i);
                             const known = (INVOICE_STATUS_OPTIONS as readonly string[]).includes(st);
                             return (
                       <td className="p-4 text-xs border-r border-[#141414]/10" onClick={(e) => e.stopPropagation()}>
                         <select
                           value={st}
                           onChange={(e) => setInvoiceStatus(i.id, e.target.value)}
-                          className="bg-transparent font-bold uppercase text-[10px] focus:outline-none cursor-pointer"
-                          style={{ color: invoiceStatusColor(st) }}
+                          className={`px-2 py-0.5 rounded-full font-bold uppercase text-[8px] focus:outline-none cursor-pointer ${invoiceStatusPill(st)}`}
+                          title="Sent / Outstanding follow the due date automatically; Paid and Cancelled stay as set"
                         >
                           {!known && <option value={st}>{st || '—'}</option>}
                           {INVOICE_STATUS_OPTIONS.map(o => <option key={o} value={o}>{o}</option>)}
                         </select>
-                        {pay && (
-                          <div
-                            className={`text-[9px] whitespace-nowrap ${pay.state === 'paid' ? 'text-emerald-700' : 'text-amber-700'}`}
-                            title={`Accounts Receivable:\n${pay.receipts.map(x => `${x.ci} · ${x.date} · ${x.currency} $${fmtN(x.amount, 2)} · ${x.customer}`).join('\n')}`}
-                          >
-                            {pay.state === 'paid' ? 'Paid' : 'Part paid'} ${fmtN(pay.applied, 2)} · {pay.receipts[0].ci}{pay.receipts.length > 1 ? ` +${pay.receipts.length - 1}` : ''}
-                          </div>
-                        )}
                       </td>
                             );
                           })(),
@@ -22697,7 +22733,7 @@ export default function App() {
                     </div>
                   )}
                   <button
-                    onClick={() => !isEditingSidebar && setActivePage(item.name)}
+                    onClick={() => { if (isEditingSidebar) return; setActivePage(item.name); setArFocusId(null); }}
                     className={`flex-1 flex items-center gap-3 px-4 py-3 text-xs font-bold uppercase transition-colors border ${
                       isEditingSidebar && isHidden
                         ? 'bg-transparent text-[#141414]/30 border-transparent'
@@ -23016,7 +23052,7 @@ export default function App() {
               <div className="bg-[#141414] text-[#E4E3E0] p-4 flex justify-between items-center">
                 <div className="flex items-center gap-4">
                   <h3 className="text-xs font-bold uppercase tracking-widest">Edit Invoice</h3>
-                  <span className="px-2 py-0.5 rounded-full font-bold uppercase text-[8px]" style={{ backgroundColor: getStatusColor(editingInvoiceCard.status).bg, color: getStatusColor(editingInvoiceCard.status).text }}>{editingInvoiceCard.status}</span>
+                  <span className={`px-2 py-0.5 rounded-full font-bold uppercase text-[8px] ${invoiceStatusPill(invoiceStatusOf(editingInvoiceCard))}`}>{invoiceStatusOf(editingInvoiceCard)}</span>
                 </div>
                 <div className="flex items-center gap-1">
                   <button onClick={() => setModalMinimized('invoice', true)} className="p-1 hover:bg-white/20 transition-colors" title="Minimize"><Minus size={16} /></button>
@@ -23400,11 +23436,8 @@ export default function App() {
                     due) over three evenly-gridded groups of reference fields. Quantity,
                     weights and prices live in the Line Items section below. */}
                 {(() => {
-                  const st = (inv.status || '').trim();
-                  const pill = /paid/i.test(st) ? 'bg-emerald-100 text-emerald-800'
-                    : /cancel/i.test(st) ? 'bg-red-100 text-red-700'
-                    : /credit/i.test(st) ? 'bg-sky-100 text-sky-800'
-                    : 'bg-amber-100 text-amber-800';
+                  const st = invoiceStatusOf(inv);
+                  const pill = invoiceStatusPill(st);
                   const order = orderForInvoice(inv);
                   const due = inv.dueDate || '';
                   const overdue = !!due && due < new Date().toISOString().slice(0, 10) && !/paid|cancel|credit/i.test(st);
@@ -23471,6 +23504,64 @@ export default function App() {
                           <Field label="Customs Entry No." value={inv.customsEntryNo} mono />
                           <Field label="Reversals" value={inv.reversals} />
                         </Group>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Payments — the Accounts Receivable receipts that paid this invoice;
+                    each receipt links to it on the Accounts Receivable page. */}
+                {(() => {
+                  const pay = invoicePayment(inv, receivablePaymentIndex);
+                  if (!pay) return null;
+                  const amt = inv.amount || headerAmount || 0;
+                  const balance = Math.round((amt - pay.applied) * 100) / 100;
+                  const recById = new Map<string, AccountReceivable>(accountsReceivable.map(r => [r.id, r]));
+                  const openReceipt = (arId: string) => {
+                    setViewingInvoiceCard(null);
+                    setArFilter('all');
+                    setArFocusId(arId);
+                    setActivePage('Accounts Receivable');
+                  };
+                  return (
+                    <div className="border border-[#141414] overflow-hidden">
+                      <div className="bg-[#141414] text-[#E4E3E0] p-3 flex justify-between items-center gap-3 flex-wrap">
+                        <h4 className="text-xs font-bold uppercase">Payments ({pay.receipts.length})</h4>
+                        <div className="flex items-center gap-3 text-[11px]">
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${pay.state === 'paid' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+                            {pay.state === 'paid' ? 'Paid' : 'Part paid'}
+                          </span>
+                          <span className="font-mono">Applied ${fmtN(pay.applied, 2)}</span>
+                          {pay.state !== 'paid' && <span className="font-mono opacity-80">Balance ${fmtN(balance, 2)}</span>}
+                        </div>
+                      </div>
+                      <div className="divide-y divide-[#141414]/10">
+                        {pay.receipts.map(x => {
+                          const rec = recById.get(x.arId);
+                          return (
+                            <button
+                              key={x.arId}
+                              type="button"
+                              onClick={() => openReceipt(x.arId)}
+                              className="group w-full text-left px-4 py-3 flex items-center gap-4 hover:bg-[#F5F5F3] transition-colors"
+                              title="Open this receipt on the Accounts Receivable page"
+                            >
+                              <DollarSign size={16} className="shrink-0 opacity-50" />
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="font-mono font-bold text-sm text-blue-800 group-hover:underline">{x.ci || 'Receipt'}</span>
+                                  <ExternalLink size={11} className="opacity-40 group-hover:opacity-100" />
+                                  <span className="text-xs opacity-60">{x.date}</span>
+                                </div>
+                                <div className="text-xs opacity-70 truncate">{[x.customer, rec?.company].filter(Boolean).join(' · ')}</div>
+                              </div>
+                              <div className="text-right shrink-0">
+                                <div className="font-mono text-sm font-bold">${fmtN(x.amount, 2)}</div>
+                                <div className="text-[10px] opacity-50">applied{rec ? ` of ${rec.currency} $${fmtN(rec.totalReceived, 2)}` : ''}</div>
+                              </div>
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                   );
@@ -31191,6 +31282,10 @@ export default function App() {
               setCustomers(prev => prev.map(x => x.id === c.id ? updated : x));
               saveNow(COLLECTIONS.customers, [updated]);
             }}
+            receivables={accountsReceivable}
+            invoiceStatusOf={invoiceStatusOf}
+            invoiceCurrencyOf={invoiceCurrency}
+            onOpenReceipt={(arId) => { setSummaryCustomer(null); setArFilter('all'); setArFocusId(arId); setActivePage('Accounts Receivable'); }}
             onClose={() => setSummaryCustomer(null)}
           />
         )}

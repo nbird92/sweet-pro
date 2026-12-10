@@ -1,14 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import CustomerContractsTable, { isContractActive } from './CustomerContractsTable';
 import CustomerSalesByMonth, { MonthMatrix, invoiceProductsMt, type InvoiceLineLabel } from './CustomerSalesByMonth';
-import { X, Pencil, Building2, FileText, BarChart3, TrendingUp, Receipt, ExternalLink, Trash2, FileSignature, Handshake, Plus } from 'lucide-react';
-import { Customer, Contract, Invoice, Order, CustomerForecast, FiscalYear, Person, CustomerGroup, SavedQuote, Agreement } from '../types';
+import { X, Pencil, Building2, FileText, BarChart3, TrendingUp, Receipt, ExternalLink, Trash2, FileSignature, Handshake, Plus, DollarSign } from 'lucide-react';
+import { Customer, Contract, Invoice, Order, CustomerForecast, FiscalYear, Person, CustomerGroup, SavedQuote, Agreement, AccountReceivable } from '../types';
+import CustomerReceivablesTab from './CustomerReceivablesTab';
 import { agreementCap, agreementContractedVolume, agreementIsForCustomer, contractsUnderAgreement, mergedAwayContractNumbers } from '../utils/agreements';
 import { fmtN } from '../utils/fmt';
 import SavedQuoteBreakdown from './SavedQuoteBreakdown';
 import { itasNamesOf, itasNamesLabel } from '../utils/customerItas';
 
-type Tab = 'details' | 'contracts' | 'agreements' | 'sales' | 'forecast' | 'quotes';
+type Tab = 'details' | 'contracts' | 'agreements' | 'sales' | 'ar' | 'forecast' | 'quotes';
 
 interface Props {
   customer: Customer;
@@ -38,6 +39,13 @@ interface Props {
   onDeleteQuote: (quoteId: string) => void;
   /** Open the Customer Quote page pre-filled from this quote. */
   onBookContract?: (quote: SavedQuote) => void;
+  /** Accounts Receivable receipts — the AR tab's payments. */
+  receivables?: AccountReceivable[];
+  /** The status the Invoices table shows (Sent / Outstanding worked out). */
+  invoiceStatusOf?: (inv: Invoice) => string;
+  invoiceCurrencyOf?: (inv: Invoice) => string;
+  /** Open a receipt on the Accounts Receivable page. */
+  onOpenReceipt?: (arId: string) => void;
   onClose: () => void;
 }
 
@@ -65,7 +73,7 @@ const Stat = ({ label, value, sub }: { label: string; value: string; sub?: strin
   </div>
 );
 
-export default function CustomerSummaryModal({ customer, contracts, invoices, orders, customerForecasts, fiscalYears, people, customerGroups, customers = [], agreementContracts, contractStats, toShortform, lineItemToShortform, onEdit, onOpenContract, agreements = [], onOpenAgreement, onNewAgreement, onDeleteQuote, onBookContract, onClose }: Props) {
+export default function CustomerSummaryModal({ customer, contracts, invoices, orders, customerForecasts, fiscalYears, people, customerGroups, customers = [], agreementContracts, contractStats, toShortform, lineItemToShortform, onEdit, onOpenContract, agreements = [], onOpenAgreement, onNewAgreement, onDeleteQuote, onBookContract, receivables = [], invoiceStatusOf, invoiceCurrencyOf, onOpenReceipt, onClose }: Props) {
   const [tab, setTab] = useState<Tab>('details');
   const [openQuoteId, setOpenQuoteId] = useState<string | null>(null);
   const names = useMemo(() => new Set([norm(customer.name), ...itasNamesOf(customer).map(norm)].filter(Boolean)), [customer]);
@@ -184,6 +192,7 @@ export default function CustomerSummaryModal({ customer, contracts, invoices, or
     { id: 'contracts', label: `Contracts (${activeContracts.length})`, icon: <FileText size={13} /> },
     { id: 'agreements', label: `Agreements (${custAgreements.length})`, icon: <Handshake size={13} /> },
     { id: 'sales', label: 'Sales Data', icon: <BarChart3 size={13} /> },
+    { id: 'ar', label: 'AR', icon: <DollarSign size={13} /> },
     { id: 'forecast', label: 'Forecast', icon: <TrendingUp size={13} /> },
     { id: 'quotes', label: `Quotes (${customer.savedQuotes?.length || 0})`, icon: <Receipt size={13} /> },
   ];
@@ -380,6 +389,16 @@ export default function CustomerSummaryModal({ customer, contracts, invoices, or
 
           {tab === 'sales' && (
             <CustomerSalesByMonth customer={customer} invoices={invoices} label={label} lineLabel={lineItemToShortform} year={salesYear} onYearChange={setSalesYear} orders={orders} />
+          )}
+
+          {tab === 'ar' && (
+            <CustomerReceivablesTab
+              invoices={custInvoices}
+              receivables={receivables}
+              statusOf={invoiceStatusOf || (i => i.status || '')}
+              currencyOf={invoiceCurrencyOf}
+              onOpenReceipt={onOpenReceipt}
+            />
           )}
 
           {tab === 'quotes' && (
