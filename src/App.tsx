@@ -11674,6 +11674,10 @@ export default function App() {
   const [isSyncingReceivableSheet, setIsSyncingReceivableSheet] = useState(false);
   const [receivableSyncPreview, setReceivableSyncPreview] = useState<ReceivableSyncResult | null>(null);
   const [receivableMarkPaid, setReceivableMarkPaid] = useState(true);
+  // Import only receipts that pay an invoice in the Invoices table (most
+  // receipts are for other entities' customers), and drop stored ones that don't.
+  const [receivableMatchedOnly, setReceivableMatchedOnly] = useState(true);
+  const [receivableRemoveUnmatched, setReceivableRemoveUnmatched] = useState(true);
   const [receivableSyncProgress, setReceivableSyncProgress] = useState('');
   const [receivableSyncPresets, setReceivableSyncPresets] = useState<SheetImportConfig[]>(() => {
     try {
@@ -11682,7 +11686,7 @@ export default function App() {
     } catch { return []; }
   });
   // Accounts Receivable page view state.
-  const [arFilter, setArFilter] = useState<'all' | 'unmatched' | 'unapplied'>('all');
+  const [arFilter, setArFilter] = useState<'applied' | 'all' | 'unmatched' | 'unapplied'>('applied');
   const [arVisibleCount, setArVisibleCount] = useState(200);
   // What the receipts applied to each invoice number, and invoices by number.
   const receivablePaymentIndex = useMemo(() => buildReceivablePaymentIndex(accountsReceivable), [accountsReceivable]);
@@ -11695,6 +11699,9 @@ export default function App() {
     }
     return m;
   }, [invoices]);
+  /** True when one of the receipt's invoice lines is an invoice in the Invoices table. */
+  const receiptPaysAppInvoice = (r: AccountReceivable) =>
+    (r.lines || []).some(l => looksLikeInvoiceRef(l.ref) && invoiceByNumberKey.has(invoiceRefKey(l.ref)));
 
   // ── Shared import presets (appStatus/importPresets) ─────────────────────
   // Presets used to live only in this browser's localStorage, so another
@@ -14408,7 +14415,7 @@ export default function App() {
   };
   /** Accounts Receivable import → receipts stored (upserted by CI number) and,
    *  when ticked, the invoices they fully pay marked Paid. */
-  const applyReceivableSync = (p: ReceivableSyncResult, markPaid: Invoice[]) => {
+  const applyReceivableSync = (p: ReceivableSyncResult, markPaid: Invoice[], extra: { skipped?: number; removed?: number } = {}) => {
     if (!user || !lastSynced) {
       setErrorBox("The app hasn't finished syncing with the server yet, so nothing was saved. Wait for the sync to complete, then import again.");
       return;
@@ -14416,7 +14423,8 @@ export default function App() {
     const incoming = [...p.newRecords, ...p.updatedRecords];
     // Records this import replaces (older id format / blank rows): tombstone
     // them before dropping from state, else autosave would resurrect them.
-    const stale = new Set((p.staleIds || []).filter(id => !incoming.some(r => r.id === id)));
+    const incomingIds = new Set(incoming.map(r => r.id));
+    const stale = new Set((p.staleIds || []).filter(id => !incomingIds.has(id)));
     if (stale.size) recordUserDeletes(COLLECTIONS.accountsReceivable, [...stale]);
     if (incoming.length || stale.size) {
       const byId = new Map(incoming.map(r => [r.id, r] as const));
@@ -14429,7 +14437,10 @@ export default function App() {
     }
     const paid = markInvoicesPaid(markPaid);
     setReceivableSyncPreview(null);
-    setSuccessBox(`Accounts Receivable: ${p.newRecords.length} new receipt${p.newRecords.length === 1 ? '' : 's'}, ${p.updatedRecords.length} updated, ${p.unchanged} unchanged.${paid ? ` ${paid} invoice${paid === 1 ? '' : 's'} marked Paid.` : ''}`);
+    setSuccessBox(`Accounts Receivable: ${p.newRecords.length} new receipt${p.newRecords.length === 1 ? '' : 's'}, ${p.updatedRecords.length} updated, ${p.unchanged} unchanged.`
+      + (extra.skipped ? ` ${extra.skipped} receipt${extra.skipped === 1 ? '' : 's'} not paying an invoice in the Invoices table skipped.` : '')
+      + (extra.removed ? ` ${extra.removed} stored receipt${extra.removed === 1 ? '' : 's'} like that removed.` : '')
+      + (paid ? ` ${paid} invoice${paid === 1 ? '' : 's'} marked Paid.` : ''));
   };
 
   const saveAgreement = (draft: Agreement) => {
@@ -16728,7 +16739,8 @@ export default function App() {
         arRows = arRows.filter(r => [r.company, r.currency, r.customer, r.ci, r.date, r.batch, ...(r.notes || []), ...(r.ciNotes || []), ...r.lines.map(l => `${l.ref} ${l.inCad || ''}`)]
           .some(v => String(v || '').toLowerCase().includes(term)));
       }
-      if (arFilter === 'unmatched') arRows = arRows.filter(r => r.lines.some(l => lineInfo(l.ref)?.state === 'missing'));
+      if (arFilter === 'applied') arRows = arRows.filter(receiptPaysAppInvoice);
+      else if (arFilter === 'unmatched') arRows = arRows.filter(r => r.lines.some(l => lineInfo(l.ref)?.state === 'missing'));
       else if (arFilter === 'unapplied') arRows = arRows.filter(r => Math.abs(r.unapplied || 0) >= 0.005 || Math.abs((r.totalReceived || 0) - (r.totalApplied || 0)) >= 0.005);
       const sortable = new Set(['company', 'currency', 'totalReceived', 'totalApplied', 'invoices', 'customer', 'date', 'ci']);
       const sortKey = sortConfig && sortable.has(String(sortConfig.key)) ? String(sortConfig.key) : '';
@@ -16828,13 +16840,14 @@ export default function App() {
             toolbarRight={<>
               <select
                 value={arFilter}
-                onChange={(e) => { setArFilter(e.target.value as 'all' | 'unmatched' | 'unapplied'); setArVisibleCount(200); }}
+                onChange={(e) => { setArFilter(e.target.value as 'applied' | 'all' | 'unmatched' | 'unapplied'); setArVisibleCount(200); }}
                 className="bg-white border border-[#141414] px-3 py-2 text-[10px] font-bold uppercase outline-none"
-                title="Filter the receipts"
+                title="Applied = receipts that pay an invoice in the Invoices table. Received = every receipt."
               >
-                <option value="all">All receipts</option>
-                <option value="unmatched">Invoice not in Invoices table</option>
+                <option value="applied">Applied — pays an invoice in Invoices</option>
+                <option value="all">Received — all receipts</option>
                 <option value="unapplied">Received ≠ applied</option>
+                <option value="unmatched">Invoice not in Invoices table</option>
               </select>
               <ColumnsMenu layout={arCols} labels={AR_LABELS} />
             </>}
@@ -16879,7 +16892,9 @@ export default function App() {
                 <tbody className="divide-y divide-[#141414]/10">
                   {visibleAr.length === 0 && (
                     <tr><td colSpan={arCols.shown.length + 1} className="p-8 text-center text-xs opacity-50">
-                      {accountsReceivable.length === 0 ? 'No receipts yet — click Sync Receivables to import a Receipt of Funds workbook.' : 'No receipts match.'}
+                      {accountsReceivable.length === 0 ? 'No receipts yet — click Sync Receivables to import a Receipt of Funds workbook.'
+                        : arFilter === 'applied' && !term ? 'No receipts pay an invoice in the Invoices table. Choose "Received — all receipts" to see every stored receipt.'
+                        : 'No receipts match.'}
                     </td></tr>
                   )}
                   {visibleAr.map(r => {
@@ -25669,7 +25684,22 @@ export default function App() {
         {/* Accounts Receivable import — review before anything is saved */}
         {receivableSyncPreview && (() => {
           const p = receivableSyncPreview;
-          const incoming = [...p.newRecords, ...p.updatedRecords];
+          const allIncoming = [...p.newRecords, ...p.updatedRecords];
+          // Only receipts that pay an invoice in the Invoices table (default).
+          const keep = (r: AccountReceivable) => !receivableMatchedOnly || receiptPaysAppInvoice(r);
+          const incoming = allIncoming.filter(keep);
+          const skippedN = allIncoming.length - incoming.length;
+          const staleSet = new Set(p.staleIds || []);
+          const storedUnmatched = receivableMatchedOnly
+            ? accountsReceivable.filter(r => !staleSet.has(r.id) && !receiptPaysAppInvoice(r)).map(r => r.id)
+            : [];
+          const removeIds = receivableRemoveUnmatched ? storedUnmatched : [];
+          const toApply: ReceivableSyncResult = {
+            ...p,
+            newRecords: p.newRecords.filter(keep),
+            updatedRecords: p.updatedRecords.filter(keep),
+            staleIds: [...(p.staleIds || []), ...removeIds],
+          };
           const incomingIds = new Set(incoming.map(r => r.id));
           const merged = [...accountsReceivable.filter(r => !incomingIds.has(r.id)), ...incoming];
           const toPay = invoicesToMarkPaid(invoices, merged);
@@ -25693,9 +25723,9 @@ export default function App() {
                 <div className="p-6 space-y-5 max-h-[75vh] overflow-y-auto">
                   <div className="grid grid-cols-4 gap-3">
                     {([
-                      ['New receipts', p.newRecords.length],
-                      ['Updated', p.updatedRecords.length],
-                      ['Unchanged', p.unchanged],
+                      ['New receipts', toApply.newRecords.length],
+                      ['Updated', toApply.updatedRecords.length],
+                      [receivableMatchedOnly ? 'Skipped (no invoice here)' : 'Unchanged', receivableMatchedOnly ? skippedN : p.unchanged],
                       ['Tabs read', p.tabsRead.length],
                     ] as Array<[string, number]>).map(([label, n]) => (
                       <div key={label} className="border border-[#141414] p-3">
@@ -25710,6 +25740,23 @@ export default function App() {
                       {p.errors.slice(0, 10).map((e, i) => <div key={i}>{e}</div>)}
                     </div>
                   )}
+                  <div className="border border-[#141414] p-3 space-y-2 text-xs">
+                    <label className="flex items-start gap-2 cursor-pointer">
+                      <input type="checkbox" checked={receivableMatchedOnly} onChange={(e) => setReceivableMatchedOnly(e.target.checked)} className="mt-0.5 accent-[#141414]" />
+                      <span>
+                        <b>Only save receipts that pay an invoice in the Invoices table</b>
+                        {receivableMatchedOnly
+                          ? <> — {incoming.length} of {allIncoming.length} new/updated receipts do; {skippedN} for other customers are skipped. Re-run the import after adding invoices to pick up their receipts.</>
+                          : <> — every receipt read is saved ({allIncoming.length} new/updated).</>}
+                      </span>
+                    </label>
+                    {receivableMatchedOnly && storedUnmatched.length > 0 && (
+                      <label className="flex items-start gap-2 cursor-pointer">
+                        <input type="checkbox" checked={receivableRemoveUnmatched} onChange={(e) => setReceivableRemoveUnmatched(e.target.checked)} className="mt-0.5 accent-[#141414]" />
+                        <span>Also remove the <b>{storedUnmatched.length}</b> stored receipt{storedUnmatched.length === 1 ? '' : 's'} that don't pay any invoice in the Invoices table, so they aren't loaded. They can be re-imported any time.</span>
+                      </label>
+                    )}
+                  </div>
                   {(p.staleIds || []).length > 0 && (
                     <div className="text-[10px] text-amber-800">{p.staleIds.length} stored record{p.staleIds.length === 1 ? '' : 's'} from an earlier import (older format or blank rows) will be replaced.</div>
                   )}
@@ -25802,11 +25849,11 @@ export default function App() {
                 <div className="bg-[#F5F5F5] border-t border-[#141414] px-6 py-4 flex items-center justify-end gap-2">
                   <button onClick={() => setReceivableSyncPreview(null)} className="px-4 py-2 border border-[#141414] text-[11px] font-bold uppercase hover:bg-white">Cancel</button>
                   <button
-                    onClick={() => applyReceivableSync(p, receivableMarkPaid ? toPay : [])}
-                    disabled={!incoming.length && !(p.staleIds || []).length && !(receivableMarkPaid && toPay.length)}
+                    onClick={() => applyReceivableSync(toApply, receivableMarkPaid ? toPay : [], { skipped: skippedN, removed: removeIds.length })}
+                    disabled={!incoming.length && !toApply.staleIds.length && !(receivableMarkPaid && toPay.length)}
                     className="px-4 py-2 bg-[#141414] text-[#E4E3E0] text-[11px] font-bold uppercase hover:opacity-80 disabled:opacity-40"
                   >
-                    Apply{incoming.length ? ` · save ${incoming.length} receipt${incoming.length === 1 ? '' : 's'}` : ''}{receivableMarkPaid && toPay.length ? ` · ${toPay.length} Paid` : ''}
+                    Apply{incoming.length ? ` · save ${incoming.length} receipt${incoming.length === 1 ? '' : 's'}` : ''}{removeIds.length ? ` · remove ${removeIds.length}` : ''}{receivableMarkPaid && toPay.length ? ` · ${toPay.length} Paid` : ''}
                   </button>
                 </div>
               </motion.div>
