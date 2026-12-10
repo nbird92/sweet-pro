@@ -26,8 +26,6 @@ interface Props {
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const money = (n: number) => `$${fmtN(n, 2)}`;
-const byCurrency = (m: Map<string, number>) =>
-  [...m.entries()].filter(([, v]) => Math.abs(v) >= 0.005).map(([c, v]) => `${c ? `${c} ` : ''}${money(v)}`).join(' · ') || '—';
 const dayNum = (s?: string) => {
   const m = (s || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
   return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) / 86400000 : NaN;
@@ -190,6 +188,9 @@ export default function CustomerReceivablesTab({ invoices, receivables, statusOf
   const otherCurOpen = [...openByCur.entries()].filter(([c, v]) => limitCur && c && c !== limitCur && Math.abs(v) >= 0.005);
 
   const lastMonth = isYtd ? +today.slice(5, 7) : 12;
+  // Currencies paid in this year (the customer's default first) — a column each.
+  const yearCurrencies = [...totalByCur.keys()].sort((a, b) =>
+    (a === (currency || '').toUpperCase() ? -1 : b === (currency || '').toUpperCase() ? 1 : a.localeCompare(b)));
   const selectCls = 'px-3 py-1.5 border border-[#141414] bg-white text-xs focus:outline-none';
 
   return (
@@ -233,28 +234,33 @@ export default function CustomerReceivablesTab({ invoices, receivables, statusOf
           No receipts on the Accounts Receivable page pay this customer's invoices yet. Run Sync Receivables there to import them.
         </div>
       ) : (
-        <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
-          {/* By month */}
-          <div className="bg-white border border-[#141414] overflow-x-auto">
+        <div className="grid grid-cols-1 xl:grid-cols-5 gap-5">
+          {/* By month — one Paid column per currency, so each figure sits on one line */}
+          <div className="xl:col-span-3 bg-white border border-[#141414] overflow-x-auto">
             <div className="bg-[#141414] text-[#E4E3E0] px-3 py-2 text-[10px] uppercase font-bold tracking-widest">By Month</div>
             <table className="std-table w-full text-xs border-collapse">
               <thead>
                 <tr className="text-[10px] uppercase opacity-60 border-b border-[#141414]/20">
-                  <th className="p-2 text-left">Month</th><th className="p-2 text-right">Paid</th><th className="p-2 text-right">Receipts</th><th className="p-2 text-right">Invoices</th>
+                  <th className="p-2 text-left">Month</th>
+                  {yearCurrencies.map(c => <th key={c} className="p-2 text-right whitespace-nowrap">Paid{c ? ` (${c})` : ''}</th>)}
+                  <th className="p-2 text-right">Receipts</th><th className="p-2 text-right">Invoices</th>
                 </tr>
               </thead>
               <tbody>
                 {monthly.slice(0, lastMonth).map((m, i) => (
                   <tr key={i} className={`border-b border-[#141414]/10 ${m.receipts ? '' : 'opacity-40'}`}>
                     <td className="p-2">{MONTHS[i]}</td>
-                    <td className="p-2 text-right font-mono">{m.receipts ? byCurrency(m.byCur) : '—'}</td>
+                    {yearCurrencies.map(c => {
+                      const v = m.byCur.get(c) || 0;
+                      return <td key={c} className="p-2 text-right font-mono whitespace-nowrap">{Math.abs(v) >= 0.005 ? money(v) : '—'}</td>;
+                    })}
                     <td className="p-2 text-right font-mono">{m.receipts || '—'}</td>
                     <td className="p-2 text-right font-mono">{m.invoices.size || '—'}</td>
                   </tr>
                 ))}
                 <tr className="font-bold">
                   <td className="p-2">{isYtd ? 'YTD' : 'Total'}</td>
-                  <td className="p-2 text-right font-mono">{byCurrency(totalByCur)}</td>
+                  {yearCurrencies.map(c => <td key={c} className="p-2 text-right font-mono whitespace-nowrap">{money(totalByCur.get(c) || 0)}</td>)}
                   <td className="p-2 text-right font-mono">{inYear.length}</td>
                   <td className="p-2 text-right font-mono">{paidInvoices.size}</td>
                 </tr>
@@ -271,7 +277,7 @@ export default function CustomerReceivablesTab({ invoices, receivables, statusOf
               <table className="std-table w-full text-xs border-collapse">
                 <thead>
                   <tr className="text-[10px] uppercase opacity-60 border-b border-[#141414]/20">
-                    <th className="p-2 text-left">Date</th><th className="p-2 text-left">Receipt</th><th className="p-2 text-right">Paid</th><th className="p-2 text-left">Invoices</th>
+                    <th className="p-2 text-left">Date</th><th className="p-2 text-left">Receipt</th><th className="p-2 text-right">Paid</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -290,7 +296,6 @@ export default function CustomerReceivablesTab({ invoices, receivables, statusOf
                         </button>
                       </td>
                       <td className="p-2 text-right font-mono whitespace-nowrap">{p.r.currency} {money(p.applied)}</td>
-                      <td className="p-2 font-mono text-[10px]">{p.invs.map(i => i.invoiceNumber).join(', ')}</td>
                     </tr>
                   ))}
                 </tbody>

@@ -15624,6 +15624,28 @@ export default function App() {
         if (!i.excludeFromTolling) weeklyTotals[wk].tolling += qty * config.refiningMarginCadMt;
       });
 
+      // AR received per week (receipt date), per currency: what the Accounts
+      // Receivable receipts applied to invoices in the Invoices table.
+      const weeklyAr: { [week: string]: Map<string, number> } = {};
+      const arCurrencySet = new Set<string>();
+      for (const r of accountsReceivable) {
+        if (!r.date || isoWeekYear(r.date) !== dashYear) continue;
+        let applied = 0;
+        for (const l of r.lines || []) {
+          if (looksLikeInvoiceRef(l.ref) && invoiceByNumberKey.has(invoiceRefKey(l.ref))) applied += l.amountApplied || 0;
+        }
+        if (Math.abs(applied) < 0.005) continue;
+        const wk = weekOfDate(r.date);
+        if (!wk) continue;
+        if (!weeklyTotals[wk]) weeklyTotals[wk] = { volume: 0, tolling: 0 };
+        const cur = r.currency || '';
+        arCurrencySet.add(cur);
+        const m = weeklyAr[wk] || (weeklyAr[wk] = new Map<string, number>());
+        m.set(cur, (m.get(cur) || 0) + applied);
+      }
+      const arCurrencies = [...arCurrencySet].sort((a, b) => (a === 'CAD' ? -1 : b === 'CAD' ? 1 : a.localeCompare(b)));
+      const arWeek = (wk: string, cur: string) => weeklyAr[wk]?.get(cur) || 0;
+
       const sortedWeeks = Object.keys(weeklyTotals).sort((a, b) => {
         const aNum = parseInt(a.replace('Week ', ''));
         const bNum = parseInt(b.replace('Week ', ''));
@@ -15635,6 +15657,7 @@ export default function App() {
           week: w,
           volume: weeklyTotals[w].volume,
           tolling: weeklyTotals[w].tolling,
+          ...Object.fromEntries(arCurrencies.map(c => [`ar_${c}`, arWeek(w, c)])),
         }));
         const sf = computeSalesForecastSummary(invoices, customerForecasts, fiscalYears, customers, orders);
         return [
@@ -15646,6 +15669,7 @@ export default function App() {
               { header: 'Week', key: 'week' },
               { header: 'Volume (MT)', key: 'volume', format: 'number' },
               { header: 'Tolling (CAD)', key: 'tolling', format: 'currency' },
+              ...arCurrencies.map(c => ({ header: `AR Received${c ? ` (${c})` : ''}`, key: `ar_${c}`, format: 'currency' as const })),
             ],
             rows: weeklyRows,
           },
@@ -15762,6 +15786,9 @@ export default function App() {
                     <th className="p-4">Week</th>
                     <th className="p-4">Total Volume (MT)</th>
                     <th className="p-4">Total Tolling Fees (CAD)</th>
+                    {arCurrencies.map(c => (
+                      <th key={c} className="p-4" title="Payments the Accounts Receivable receipts applied to invoices in the Invoices table, by receipt week">AR Received{c ? ` (${c})` : ''}</th>
+                    ))}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#141414]/10">
@@ -15773,6 +15800,9 @@ export default function App() {
                         <td className="p-4 text-xs font-bold uppercase tracking-wider">Grand Total</td>
                         <td className="p-4 text-xs font-bold">{Math.round(grandVolume).toLocaleString()} MT</td>
                         <td className="p-4 text-xs font-bold">CAD ${Math.round(grandTolling).toLocaleString()}</td>
+                        {arCurrencies.map(c => (
+                          <td key={c} className="p-4 text-xs font-bold">{c} ${Math.round(sortedWeeks.reduce((s, w) => s + arWeek(w, c), 0)).toLocaleString()}</td>
+                        ))}
                       </tr>
                     );
                   })()}
@@ -15781,11 +15811,15 @@ export default function App() {
                       <td className="p-4 text-xs font-bold">{week}</td>
                       <td className="p-4 text-xs font-bold">{Math.round(weeklyTotals[week].volume).toLocaleString()} MT</td>
                       <td className="p-4 text-xs font-bold">CAD ${Math.round(weeklyTotals[week].tolling).toLocaleString()}</td>
+                      {arCurrencies.map(c => {
+                        const v = arWeek(week, c);
+                        return <td key={c} className="p-4 text-xs font-bold">{Math.abs(v) >= 0.5 ? `${c} $${Math.round(v).toLocaleString()}` : '—'}</td>;
+                      })}
                     </tr>
                   ))}
                   {sortedWeeks.length === 0 && (
                     <tr>
-                      <td colSpan={3} className="p-6 text-center text-xs opacity-50 italic">No completed shipments found.</td>
+                      <td colSpan={3 + arCurrencies.length} className="p-6 text-center text-xs opacity-50 italic">No completed shipments found.</td>
                     </tr>
                   )}
                 </tbody>
@@ -16343,6 +16377,16 @@ export default function App() {
               { key: 'defaultLocation', label: 'Default Location' },
               { key: 'defaultMargin', label: 'Default Margin', align: 'right', mono: true, bold: true },
               { key: 'defaultPaymentTerms', label: 'Payment Terms', render: (c) => c.defaultPaymentTerms || '—' },
+              {
+                key: 'creditLimit', label: 'Internal Credit Limit', align: 'right', mono: true,
+                sortValue: (c) => typeof c.creditLimit === 'number' ? c.creditLimit : -1,
+                render: (c) => typeof c.creditLimit === 'number' ? `${c.defaultCurrency ? `${c.defaultCurrency} ` : ''}$${Math.round(c.creditLimit).toLocaleString()}` : '—',
+              },
+              {
+                key: 'insuredCreditLimit', label: 'Insured Credit Limit', align: 'right', mono: true,
+                sortValue: (c) => typeof c.insuredCreditLimit === 'number' ? c.insuredCreditLimit : -1,
+                render: (c) => typeof c.insuredCreditLimit === 'number' ? `${c.defaultCurrency ? `${c.defaultCurrency} ` : ''}$${Math.round(c.insuredCreditLimit).toLocaleString()}` : '—',
+              },
               {
                 key: 'salespersonId', label: 'Salesperson',
                 sortValue: (c) => c.salespersonId ? (people.find(p => p.id === c.salespersonId)?.name || 'Unknown') : '',
