@@ -41,6 +41,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         : ['https://www.googleapis.com/auth/spreadsheets.readonly'],
     });
     if (folder) {
+      // Open the folder first: a clear "share it" error when the service account
+      // can't see it, and its shared drive (if any), which the list must name —
+      // Drive doesn't list shared-drive files from the default corpus.
+      const meta: any = await jwt.request({
+        url: `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(folder)}?supportsAllDrives=true&fields=id,name,driveId,mimeType`,
+      });
+      const driveId = String((meta.data && meta.data.driveId) || '');
       const files: Array<{ id: string; name: string; modifiedTime?: string }> = [];
       let pageToken = '';
       do {
@@ -52,12 +59,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           supportsAllDrives: 'true',
           includeItemsFromAllDrives: 'true',
         });
+        if (driveId) { params.set('corpora', 'drive'); params.set('driveId', driveId); }
         if (pageToken) params.set('pageToken', pageToken);
         const r: any = await jwt.request({ url: `https://www.googleapis.com/drive/v3/files?${params.toString()}` });
         files.push(...((r.data && r.data.files) || []));
         pageToken = (r.data && r.data.nextPageToken) || '';
       } while (pageToken);
-      return res.status(200).json({ files, serviceAccount: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL || '' });
+      return res.status(200).json({ files, folderName: String((meta.data && meta.data.name) || ''), serviceAccount: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL || '' });
     }
     if (list) {
       const meta: any = await jwt.request({
