@@ -17,6 +17,11 @@ interface Props {
   statusOf: (inv: Invoice) => string;
   currencyOf?: (inv: Invoice) => string;
   onOpenReceipt?: (arId: string) => void;
+  /** The customer's credit limits, in their default currency. */
+  creditLimit?: number;
+  insuredCreditLimit?: number;
+  /** The customer's default currency (the limits' currency). */
+  currency?: string;
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -53,7 +58,48 @@ const Stat = ({ label, value, sub }: { label: string; value: React.ReactNode; su
   </div>
 );
 
-export default function CustomerReceivablesTab({ invoices, receivables, statusOf, currencyOf, onOpenReceipt }: Props) {
+/** One credit-limit line: limit, balance, room left and a used bar. */
+const CreditRow = ({ label, limit, balance, cur }: { label: string; limit?: number; balance: number; cur: string }) => {
+  const has = typeof limit === 'number' && limit > 0;
+  const pct = has ? (balance / (limit as number)) * 100 : 0;
+  const over = has && balance > (limit as number);
+  const bar = over ? 'bg-red-600' : pct >= 80 ? 'bg-amber-500' : 'bg-emerald-600';
+  const amt = (n: number) => `${cur ? `${cur} ` : ''}$${Math.round(n).toLocaleString()}`;
+  return (
+    <div className="grid grid-cols-12 items-center gap-3 px-4 py-3">
+      <div className="col-span-12 md:col-span-2 text-[10px] uppercase tracking-widest font-bold opacity-60">{label}</div>
+      {has ? (
+        <>
+          <div className="col-span-4 md:col-span-2 min-w-0">
+            <div className="text-[9px] uppercase font-bold opacity-40">Limit</div>
+            <div className="font-mono text-sm font-bold whitespace-nowrap">{amt(limit as number)}</div>
+          </div>
+          <div className="col-span-4 md:col-span-2 min-w-0">
+            <div className="text-[9px] uppercase font-bold opacity-40">Open balance</div>
+            <div className="font-mono text-sm font-bold whitespace-nowrap">{amt(balance)}</div>
+          </div>
+          <div className="col-span-4 md:col-span-2 min-w-0">
+            <div className="text-[9px] uppercase font-bold opacity-40">{over ? 'Over limit by' : 'Available'}</div>
+            <div className={`font-mono text-sm font-bold whitespace-nowrap ${over ? 'text-red-700' : 'text-emerald-700'}`}>{amt(Math.abs((limit as number) - balance))}</div>
+          </div>
+          <div className="col-span-12 md:col-span-4">
+            <div className="flex justify-between text-[10px] mb-1">
+              <span className="opacity-50 uppercase font-bold">Used</span>
+              <span className={`font-mono font-bold ${over ? 'text-red-700' : pct >= 80 ? 'text-amber-700' : ''}`}>{pct.toFixed(0)}%</span>
+            </div>
+            <div className="h-2 bg-[#141414]/10 overflow-hidden">
+              <div className={`h-full ${bar}`} style={{ width: `${Math.min(100, Math.max(0, pct))}%` }} />
+            </div>
+          </div>
+        </>
+      ) : (
+        <div className="col-span-12 md:col-span-10 text-xs opacity-50">No limit set — add it with Edit Customer. Open balance {amt(balance)}.</div>
+      )}
+    </div>
+  );
+};
+
+export default function CustomerReceivablesTab({ invoices, receivables, statusOf, currencyOf, onOpenReceipt, creditLimit, insuredCreditLimit, currency }: Props) {
   const today = new Date().toISOString().slice(0, 10);
   const thisYear = +today.slice(0, 4);
 
@@ -114,17 +160,34 @@ export default function CustomerReceivablesTab({ invoices, receivables, statusOf
     }
   }
 
-  // Open now: invoices showing Sent / Outstanding (not year-bound).
+  // Open now: invoices showing Sent / Outstanding (not year-bound), less any
+  // part-payments the receipts already applied to them.
+  const appliedByInv = new Map<string, number>();
+  for (const r of receivables) {
+    for (const l of r.lines || []) {
+      if (!looksLikeInvoiceRef(l.ref)) continue;
+      const inv = invByKey.get(invoiceRefKey(l.ref));
+      if (inv) appliedByInv.set(inv.id, (appliedByInv.get(inv.id) || 0) + (l.amountApplied || 0));
+    }
+  }
   const openByCur = new Map<string, number>(), overdueByCur = new Map<string, number>();
   let openN = 0, overdueN = 0;
   for (const inv of invoices) {
     const st = statusOf(inv);
     if (st !== 'Sent' && st !== 'Outstanding') continue;
     const cur = currencyOf?.(inv) || '';
+    const due = Math.max(0, (inv.amount || 0) - (appliedByInv.get(inv.id) || 0));
     openN++;
-    openByCur.set(cur, (openByCur.get(cur) || 0) + (inv.amount || 0));
-    if (st === 'Outstanding') { overdueN++; overdueByCur.set(cur, (overdueByCur.get(cur) || 0) + (inv.amount || 0)); }
+    openByCur.set(cur, (openByCur.get(cur) || 0) + due);
+    if (st === 'Outstanding') { overdueN++; overdueByCur.set(cur, (overdueByCur.get(cur) || 0) + due); }
   }
+  // Credit: the open balance in the limits' currency (the customer's default;
+  // when no invoice carries a currency, all of it).
+  const limitCur = (currency || '').toUpperCase();
+  const creditBalance = limitCur && openByCur.has(limitCur)
+    ? openByCur.get(limitCur) || 0
+    : [...openByCur.entries()].filter(([c]) => !c || !limitCur || c === limitCur).reduce((s, [, v]) => s + v, 0);
+  const otherCurOpen = [...openByCur.entries()].filter(([c, v]) => limitCur && c && c !== limitCur && Math.abs(v) >= 0.005);
 
   const lastMonth = isYtd ? +today.slice(5, 7) : 12;
   const selectCls = 'px-3 py-1.5 border border-[#141414] bg-white text-xs focus:outline-none';
@@ -146,6 +209,23 @@ export default function CustomerReceivablesTab({ invoices, receivables, statusOf
         <Stat label="Avg Days to Pay" value={daysN ? String(Math.round(daysSum / daysN)) : '—'} sub="receipt date − invoice date" />
         <Stat label="Open" value={<StatMoney m={openByCur} />} sub={`Sent + Outstanding · ${openN} invoice${openN === 1 ? '' : 's'}`} />
         <Stat label="Overdue" value={<StatMoney m={overdueByCur} />} sub={`Outstanding · ${overdueN} invoice${overdueN === 1 ? '' : 's'}`} />
+      </div>
+
+      {/* Credit limits vs the open balance */}
+      <div className="bg-white border border-[#141414]">
+        <div className="bg-[#141414] text-[#E4E3E0] px-3 py-2 text-[10px] uppercase font-bold tracking-widest flex justify-between gap-3 flex-wrap">
+          <span>Credit Limit vs Open Balance</span>
+          <span className="opacity-60 normal-case tracking-normal font-normal">Open = Sent + Outstanding invoices, less part-payments</span>
+        </div>
+        <div className="divide-y divide-[#141414]/10">
+          <CreditRow label="Internal" limit={creditLimit} balance={creditBalance} cur={limitCur} />
+          <CreditRow label="Insured" limit={insuredCreditLimit} balance={creditBalance} cur={limitCur} />
+        </div>
+        {otherCurOpen.length > 0 && (
+          <div className="px-4 py-2 border-t border-[#141414]/10 text-[10px] opacity-60">
+            Not compared (other currency): {otherCurOpen.map(([c, v]) => `${c} $${Math.round(v).toLocaleString()}`).join(' · ')}
+          </div>
+        )}
       </div>
 
       {payments.length === 0 ? (
