@@ -1093,6 +1093,17 @@ export interface ColumnMap {
   tempLoadingBay?: number;
   atmosphericTemp?: number;
   sugarLumpsGrams?: number;
+  /** Accounts Receivable columns (Receipt of Funds workbooks — see
+   *  receivablesSync.ts). Currency reuses `currency`. */
+  arCompany?: number;
+  arTotalReceived?: number;
+  arTotalApplied?: number;
+  arInvoices?: number;
+  arInCad?: number;
+  arAmountApplied?: number;
+  arCustomerNotes?: number;
+  arDate?: number;
+  arCi?: number;
   /** Contract-sheet columns (Sync Contracts — see contractSheetSync.ts).
    *  Customer, Contract # and Price reuse `customer` / `contractNumber` / `pricePerMt`. */
   originalQty?: number;
@@ -1138,6 +1149,59 @@ export interface SheetImportConfig {
   sheetId: string;
   /** Tabs to import. */
   tabs: ConfiguredTab[];
+  /** Read EVERY tab of the workbook (Accounts Receivable: one tab per day). The
+   *  first configured tab is then only the column-mapping template. */
+  allTabs?: boolean;
+  /** Accounts Receivable: a Google Drive folder URL — every Google Sheet in it
+   *  (the monthly Receipt of Funds workbooks) is read, every tab. */
+  folderUrl?: string;
+}
+
+/** Folder id from a Drive folder URL (…/drive/folders/<id>, …/u/0/folders/<id>) or a bare id. */
+export function extractFolderId(url: string): string | null {
+  const t = (url || '').trim();
+  if (!t) return null;
+  const m = t.match(/\/folders\/([a-zA-Z0-9_-]{10,})/) || t.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
+  if (m) return m[1];
+  return /^[a-zA-Z0-9_-]{15,}$/.test(t) ? t : null;
+}
+
+/** The Google Sheets in a Drive folder, by name, via the service account (which
+ *  must be able to see the folder). `serviceAccount` is the email to share with. */
+export async function listFolderSpreadsheets(folderId: string): Promise<{ files: Array<{ id: string; name: string }>; serviceAccount: string }> {
+  const params = new URLSearchParams({ folder: folderId });
+  const headers: Record<string, string> = {};
+  const accessKey = (import.meta as any).env?.VITE_APP_ACCESS_KEY;
+  if (accessKey) headers['x-access-key'] = accessKey;
+  let res: Response;
+  try {
+    res = await fetch(`/api/sheet-tab?${params.toString()}`, { headers });
+  } catch (e) {
+    throw new Error(`Couldn't list the Drive folder (${e instanceof Error ? e.message : String(e)}).`);
+  }
+  const body = await res.json().catch(() => null);
+  if (!res.ok || !body || !Array.isArray(body.files)) throw new Error(`Couldn't list the Drive folder: ${body?.error || `HTTP ${res.status}`}`);
+  return { files: body.files.map((f: any) => ({ id: String(f.id), name: String(f.name || '') })), serviceAccount: String(body.serviceAccount || '') };
+}
+
+/** The workbook's tab names, in order (hidden tabs left out), via the
+ *  service-account route. Throws when the sheet isn't shared with it. */
+export async function listSheetTabs(sheetId: string): Promise<string[]> {
+  const params = new URLSearchParams({ sheetId, list: '1' });
+  const headers: Record<string, string> = {};
+  const accessKey = (import.meta as any).env?.VITE_APP_ACCESS_KEY;
+  if (accessKey) headers['x-access-key'] = accessKey;
+  let res: Response;
+  try {
+    res = await fetch(`/api/sheet-tab?${params.toString()}`, { headers });
+  } catch (e) {
+    throw new Error(`Couldn't list the workbook's tabs (${e instanceof Error ? e.message : String(e)}). Add the tabs by name and untick "Import every tab".`);
+  }
+  const body = await res.json().catch(() => null);
+  if (!res.ok || !body || !Array.isArray(body.tabs)) {
+    throw new Error(`Couldn't list the workbook's tabs: ${body?.error || `HTTP ${res.status}`}. Share the sheet with the service account, or add the tabs by name and untick "Import every tab".`);
+  }
+  return body.tabs.map((t: unknown) => String(t));
 }
 
 /** "0 → A, 1 → B, ..., 25 → Z, 26 → AA, 27 → AB, ..." */

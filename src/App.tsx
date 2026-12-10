@@ -84,7 +84,9 @@ import { generateBolPdf } from './bolPdf';
 import { generateCoaPdf, isLiquidSugar, resolveCoaSugarType } from './coaPdf';
 import { generateDocumentPackagePdf } from './documentPackagePdf';
 import { sendGmail, idempotencyKey } from './utils/sendEmail';
-import type { EmailDocumentType, CustomerImportRules, ShipToImportRules, QuoteTimeframe, Agreement, AgreementProduct } from './types';
+import type { EmailDocumentType, CustomerImportRules, ShipToImportRules, QuoteTimeframe, Agreement, AgreementProduct, AccountReceivable } from './types';
+import { extractFolderId } from './utils/googleOrderSheetSync';
+import { RECEIVABLE_FIELDS, DEFAULT_RECEIVABLE_IMPORT_CONFIG, autoDetectReceivableColumns, fetchReceivablesPreview, syncReceivablesFromConfig, buildReceivablePaymentIndex, invoicePayment, invoicesToMarkPaid, looksLikeInvoiceRef, invoiceRefKey, receiptCiCode, INVOICE_STATUS_OPTIONS, type ReceivableSyncResult } from './utils/receivablesSync';
 // Full-page components are code-split (React.lazy) so their code loads only when
 // the page is first opened, shrinking the initial bundle. Rendered inside one
 // <Suspense> at the renderContent() call site.
@@ -1008,6 +1010,8 @@ export default function App() {
   const [chepPalletMovements, setChepPalletMovements] = useState<ChepPalletMovement[]>([]);
   const [contracts, setContracts] = useState<Contract[]>([]);
   const [agreements, setAgreements] = useState<Agreement[]>([]);
+  // Accounts Receivable page: payments received (Receipt of Funds workbooks).
+  const [accountsReceivable, setAccountsReceivable] = useState<AccountReceivable[]>([]);
   const [carriers, setCarriers] = useState<Carrier[]>([]);
   const [locations, setLocations] = useState<Location[]>([]);
   const [transfers, setTransfers] = useState<Transfer[]>([]);
@@ -8533,6 +8537,7 @@ export default function App() {
     freightrates: JSON.stringify([]),
     contracts: JSON.stringify([]),
     agreements: JSON.stringify([]),
+    accountsReceivable: JSON.stringify([]),
     carriers: JSON.stringify([]),
     shipments: JSON.stringify([]),
     locations: JSON.stringify([]),
@@ -8696,6 +8701,10 @@ export default function App() {
         }));
         setAgreements(mapped);
         lastSyncedData.current.agreements = JSON.stringify(mapped);
+      }
+      if (data.accountsReceivable?.length) {
+        setAccountsReceivable(data.accountsReceivable);
+        lastSyncedData.current.accountsReceivable = JSON.stringify(data.accountsReceivable);
       }
       if (data.carriers?.length) {
         setCarriers(data.carriers);
@@ -9236,6 +9245,7 @@ export default function App() {
         { collection: COLLECTIONS.freightRates, key: 'freightrates', data: freightRates },
         { collection: COLLECTIONS.contracts, key: 'contracts', data: contracts },
         { collection: COLLECTIONS.agreements, key: 'agreements', data: agreements },
+        { collection: COLLECTIONS.accountsReceivable, key: 'accountsReceivable', data: accountsReceivable },
         { collection: COLLECTIONS.carriers, key: 'carriers', data: carriers },
         { collection: COLLECTIONS.shipments, key: 'shipments', data: [...hamiltonShipments, ...vancouverShipments], sources: [hamiltonShipments, vancouverShipments] },
         { collection: COLLECTIONS.locations, key: 'locations', data: locations },
@@ -9713,7 +9723,7 @@ export default function App() {
     // without them an edit touching only those collections never armed the timer
     // and silently stayed unsynced for the whole session. (lastSynced/user are
     // deliberately NOT deps — see the refs above.)
-  }, [customers, skus, supplyChain, freightRates, contracts, agreements, carriers, hamiltonShipments, vancouverShipments, locations, transfers, invoices, productGroups, orders, conferences, people, qaProducts, fuelSurcharges, tollingFees, vendors, demurrageInvoices, chepPalletMovements, salesLeads, sampleRequests, qaTemplates, sugarTypes, lotCodes, fiscalYears, customerForecasts, customerGroups, packagingFormats, namingFormulas, shippingTermsList, departments, emailLog, emailSettings, returnOrders, poImportLog, poPendingImports, inboxTriage, poAmendments, poLearned]);
+  }, [customers, skus, supplyChain, freightRates, contracts, agreements, accountsReceivable, carriers, hamiltonShipments, vancouverShipments, locations, transfers, invoices, productGroups, orders, conferences, people, qaProducts, fuelSurcharges, tollingFees, vendors, demurrageInvoices, chepPalletMovements, salesLeads, sampleRequests, qaTemplates, sugarTypes, lotCodes, fiscalYears, customerForecasts, customerGroups, packagingFormats, namingFormulas, shippingTermsList, departments, emailLog, emailSettings, returnOrders, poImportLog, poPendingImports, inboxTriage, poAmendments, poLearned]);
 
   // ONE-CLICK RECOVERY for a jammed write queue (see writeQueueJammed). Clears
   // this browser's local Firestore cache — including the stuck mutation queue —
@@ -11500,7 +11510,7 @@ export default function App() {
   const [orderSyncError, setOrderSyncError] = useState<string | null>(null);
   // Configurable sync UI — same modal serves Orders, Invoices, Shipments, Transfers,
   // and Lot Codes. syncMode tracks which mode the modal is in; null means closed.
-  type SyncMode = 'orders' | 'invoices' | 'shipments' | 'transfers' | 'lotCodes' | 'contracts';
+  type SyncMode = 'orders' | 'invoices' | 'shipments' | 'transfers' | 'lotCodes' | 'contracts' | 'receivables';
   const [syncMode, setSyncMode] = useState<SyncMode | null>(null);
   const isConfiguringOrderSync = syncMode !== null;
   const [orderSyncConfig, setOrderSyncConfig] = useState<SheetImportConfig>(DEFAULT_ORDER_IMPORT_CONFIG);
@@ -11660,6 +11670,31 @@ export default function App() {
       return raw ? JSON.parse(raw) as SheetImportConfig[] : [];
     } catch { return []; }
   });
+  // Accounts Receivable sync (Receipt of Funds workbooks; separate preset store)
+  const [isSyncingReceivableSheet, setIsSyncingReceivableSheet] = useState(false);
+  const [receivableSyncPreview, setReceivableSyncPreview] = useState<ReceivableSyncResult | null>(null);
+  const [receivableMarkPaid, setReceivableMarkPaid] = useState(true);
+  const [receivableSyncProgress, setReceivableSyncProgress] = useState('');
+  const [receivableSyncPresets, setReceivableSyncPresets] = useState<SheetImportConfig[]>(() => {
+    try {
+      const raw = localStorage.getItem('receivableImportPresets');
+      return raw ? JSON.parse(raw) as SheetImportConfig[] : [];
+    } catch { return []; }
+  });
+  // Accounts Receivable page view state.
+  const [arFilter, setArFilter] = useState<'all' | 'unmatched' | 'unapplied'>('all');
+  const [arVisibleCount, setArVisibleCount] = useState(200);
+  // What the receipts applied to each invoice number, and invoices by number.
+  const receivablePaymentIndex = useMemo(() => buildReceivablePaymentIndex(accountsReceivable), [accountsReceivable]);
+  const invoiceByNumberKey = useMemo(() => {
+    const m = new Map<string, Invoice>();
+    for (const inv of invoices) {
+      for (const k of [inv.invoiceNumber, ...(inv.mergedInvoiceNumbers || [])].map(invoiceRefKey).filter(Boolean)) {
+        if (!m.has(k)) m.set(k, inv);
+      }
+    }
+    return m;
+  }, [invoices]);
 
   // ── Shared import presets (appStatus/importPresets) ─────────────────────
   // Presets used to live only in this browser's localStorage, so another
@@ -11673,6 +11708,7 @@ export default function App() {
   const collectImportSettings = (): ImportSettings => ({
     orders: orderSyncPresets, invoices: invoiceSyncPresets, shipments: shipmentSyncPresets,
     transfers: transferSyncPresets, lotCodes: lotCodeSyncPresets, contracts: contractSyncPresets,
+    receivables: receivableSyncPresets,
     hamiltonBayMap: loadHamiltonBayMap(),
     ...(hasSavedHamiltonSource() ? { hamiltonSource: loadHamiltonSource() } : {}),
   });
@@ -11691,12 +11727,14 @@ export default function App() {
         transfers: pick(remote?.transfers, transferSyncPresets),
         lotCodes: pick(remote?.lotCodes, lotCodeSyncPresets),
         contracts: pick(remote?.contracts, contractSyncPresets),
+        receivables: pick(remote?.receivables, receivableSyncPresets),
       };
       const setters: Array<[keyof typeof merged, (v: SheetImportConfig[]) => void, string]> = [
         ['orders', setOrderSyncPresets, 'orderImportPresets'], ['invoices', setInvoiceSyncPresets, 'invoiceImportPresets'],
         ['shipments', setShipmentSyncPresets, 'shipmentImportPresets'], ['transfers', setTransferSyncPresets, 'transferImportPresets'],
         ['lotCodes', setLotCodeSyncPresets, 'lotCodeImportPresets'],
         ['contracts', setContractSyncPresets, 'contractImportPresets'],
+        ['receivables', setReceivableSyncPresets, 'receivableImportPresets'],
       ];
       for (const [k, set, lsKey] of setters) {
         set(merged[k]);
@@ -11712,7 +11750,7 @@ export default function App() {
         ...(remote?.hamiltonSource?.sheetId ? { hamiltonSource: remote.hamiltonSource } : hasSavedHamiltonSource() ? { hamiltonSource: loadHamiltonSource() } : {}),
       };
       const json = JSON.stringify(result);
-      importSettingsSavedRef.current = JSON.stringify(remote ? { orders: remote.orders || [], invoices: remote.invoices || [], shipments: remote.shipments || [], transfers: remote.transfers || [], lotCodes: remote.lotCodes || [], contracts: remote.contracts || [], hamiltonBayMap: remote.hamiltonBayMap || {}, ...(remote.hamiltonSource ? { hamiltonSource: remote.hamiltonSource } : {}) } : {});
+      importSettingsSavedRef.current = JSON.stringify(remote ? { orders: remote.orders || [], invoices: remote.invoices || [], shipments: remote.shipments || [], transfers: remote.transfers || [], lotCodes: remote.lotCodes || [], contracts: remote.contracts || [], receivables: remote.receivables || [], hamiltonBayMap: remote.hamiltonBayMap || {}, ...(remote.hamiltonSource ? { hamiltonSource: remote.hamiltonSource } : {}) } : {});
       const hasAnything = Object.values(merged).some(l => l.length) || Object.values(result.hamiltonBayMap || {}).some(Boolean);
       if (hasAnything && json !== importSettingsSavedRef.current) {
         try {
@@ -11742,7 +11780,7 @@ export default function App() {
     importSettingsSavedRef.current = json;
     saveImportSettings(settings, user.email || '').catch(e => console.error('[presets] save failed:', e));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [orderSyncPresets, invoiceSyncPresets, shipmentSyncPresets, transferSyncPresets, lotCodeSyncPresets, contractSyncPresets, importSettingsBump, user]);
+  }, [orderSyncPresets, invoiceSyncPresets, shipmentSyncPresets, transferSyncPresets, lotCodeSyncPresets, contractSyncPresets, receivableSyncPresets, importSettingsBump, user]);
 
   // ── Sync apply helpers ──────────────────────────────────────────────────
   // Extracted from the four preview modals' inline onClick handlers so the exact
@@ -14357,6 +14395,38 @@ export default function App() {
     return null;
   };
 
+  /** Marks these invoices Paid (Accounts Receivable). Returns how many changed. */
+  const markInvoicesPaid = (list: Invoice[]): number => {
+    if (!list.length) return 0;
+    const ids = new Set(list.map(i => i.id));
+    const changed = invoices.filter(i => ids.has(i.id) && i.status !== 'Paid').map(i => ({ ...i, status: 'Paid' }));
+    if (!changed.length) return 0;
+    const byId = new Map(changed.map(i => [i.id, i] as const));
+    setInvoices(prev => prev.map(i => byId.get(i.id) || i));
+    saveNow(COLLECTIONS.invoices, changed);
+    return changed.length;
+  };
+  /** Accounts Receivable import → receipts stored (upserted by CI number) and,
+   *  when ticked, the invoices they fully pay marked Paid. */
+  const applyReceivableSync = (p: ReceivableSyncResult, markPaid: Invoice[]) => {
+    if (!user || !lastSynced) {
+      setErrorBox("The app hasn't finished syncing with the server yet, so nothing was saved. Wait for the sync to complete, then import again.");
+      return;
+    }
+    const incoming = [...p.newRecords, ...p.updatedRecords];
+    if (incoming.length) {
+      const byId = new Map(incoming.map(r => [r.id, r] as const));
+      setAccountsReceivable(prev => {
+        const seen = new Set(prev.map(r => r.id));
+        return [...prev.map(r => byId.get(r.id) || r), ...incoming.filter(r => !seen.has(r.id))];
+      });
+      saveNow(COLLECTIONS.accountsReceivable, incoming);
+    }
+    const paid = markInvoicesPaid(markPaid);
+    setReceivableSyncPreview(null);
+    setSuccessBox(`Accounts Receivable: ${p.newRecords.length} new receipt${p.newRecords.length === 1 ? '' : 's'}, ${p.updatedRecords.length} updated, ${p.unchanged} unchanged.${paid ? ` ${paid} invoice${paid === 1 ? '' : 's'} marked Paid.` : ''}`);
+  };
+
   const saveAgreement = (draft: Agreement) => {
     const blocked = agreementSaveBlocker(draft);
     if (blocked) { setErrorBox(blocked); return; }
@@ -15283,6 +15353,7 @@ export default function App() {
     { name: 'Orders', icon: ShoppingCart },
     { name: 'Stock Requests', icon: Boxes },
     { name: 'Invoices', icon: FileText },
+    { name: 'Accounts Receivable', icon: DollarSign },
     { name: 'Return Orders', icon: RotateCcw },
     { name: 'Email Center', icon: Mail },
     { name: 'US #11 Market', icon: TrendingUp },
@@ -15304,7 +15375,7 @@ export default function App() {
     const orderMap = new Map<string, number>(pageOrder.map((name, idx) => [name, idx]));
     // A page added after the order was saved lands right after the page it
     // belongs with, rather than at the bottom of the menu.
-    const NEW_PAGE_AFTER: Record<string, string> = { Agreements: 'Contracts' };
+    const NEW_PAGE_AFTER: Record<string, string> = { Agreements: 'Contracts', 'Accounts Receivable': 'Invoices' };
     for (const [page, after] of Object.entries(NEW_PAGE_AFTER)) {
       if (!orderMap.has(page) && orderMap.has(after)) orderMap.set(page, orderMap.get(after)! + 0.5);
     }
@@ -16628,14 +16699,290 @@ export default function App() {
       );
     }
 
+    if (activePage === 'Accounts Receivable') {
+      // Payments received, one row per receipt (a block on the Receipt of Funds
+      // tab), with the invoices each one paid matched to the Invoices table.
+      const AR_LABELS: Record<string, string> = {
+        company: 'Company', currency: 'Currency', totalReceived: 'Total Amount Received', totalApplied: 'Total Amount Applied',
+        invoices: 'Invoices', inCad: 'IN CAD', amountApplied: 'Amount applied', customer: 'Customer & Notes', date: 'Date', ci: 'CI',
+      };
+      const arCols = makeColumnLayout('accounts-receivable', Object.keys(AR_LABELS), columnOrderStore, columnVisibilityStore);
+      const AR_COL_DRAG = 'application/x-ar-col';
+      const money = (n?: number) => (typeof n === 'number' ? `$${fmtN(n, 2)}` : '');
+      // A line's invoice: paid / part paid / matched but nothing applied / not in the Invoices table.
+      const lineInfo = (ref: string): { state: 'paid' | 'partial' | 'open' | 'missing'; inv?: Invoice } | null => {
+        if (!looksLikeInvoiceRef(ref)) return null;
+        const inv = invoiceByNumberKey.get(invoiceRefKey(ref));
+        if (!inv) return { state: 'missing' };
+        const pay = invoicePayment(inv, receivablePaymentIndex);
+        return { state: pay?.state === 'paid' ? 'paid' : pay?.state === 'partial' ? 'partial' : 'open', inv };
+      };
+      const term = searchTerm.trim().toLowerCase();
+      let arRows = accountsReceivable;
+      if (term) {
+        arRows = arRows.filter(r => [r.company, r.currency, r.customer, r.ci, r.date, r.batch, ...(r.notes || []), ...(r.ciNotes || []), ...r.lines.map(l => `${l.ref} ${l.inCad || ''}`)]
+          .some(v => String(v || '').toLowerCase().includes(term)));
+      }
+      if (arFilter === 'unmatched') arRows = arRows.filter(r => r.lines.some(l => lineInfo(l.ref)?.state === 'missing'));
+      else if (arFilter === 'unapplied') arRows = arRows.filter(r => Math.abs(r.unapplied || 0) >= 0.005 || Math.abs((r.totalReceived || 0) - (r.totalApplied || 0)) >= 0.005);
+      const sortable = new Set(['company', 'currency', 'totalReceived', 'totalApplied', 'invoices', 'customer', 'date', 'ci']);
+      const sortKey = sortConfig && sortable.has(String(sortConfig.key)) ? String(sortConfig.key) : '';
+      const sortVal = (r: AccountReceivable): string | number => {
+        switch (sortKey) {
+          case 'company': return r.company.toLowerCase();
+          case 'currency': return r.currency;
+          case 'totalReceived': return r.totalReceived || 0;
+          case 'totalApplied': return r.totalApplied || 0;
+          case 'invoices': return invoiceRefKey(r.lines.find(l => looksLikeInvoiceRef(l.ref))?.ref);
+          case 'customer': return r.customer.toLowerCase();
+          case 'ci': return receiptCiCode(r.ci) || r.ci;
+          default: return r.date || '';
+        }
+      };
+      arRows = [...arRows].sort((a, b) => {
+        if (sortKey) {
+          const va = sortVal(a), vb = sortVal(b);
+          const d = va < vb ? -1 : va > vb ? 1 : 0;
+          return sortConfig?.direction === 'asc' ? d : -d;
+        }
+        // Default: newest first, then by CI number.
+        return (b.date || '').localeCompare(a.date || '') || (receiptCiCode(b.ci) || b.ci).localeCompare(receiptCiCode(a.ci) || a.ci);
+      });
+      const visibleAr = arRows.slice(0, arVisibleCount);
+      // Summary over the filtered receipts.
+      const byCurrency = new Map<string, number>();
+      let paidRefs = 0, partRefs = 0, missingRefs = 0;
+      for (const r of arRows) {
+        byCurrency.set(r.currency || '—', (byCurrency.get(r.currency || '—') || 0) + (r.totalReceived || 0));
+        for (const l of r.lines) {
+          const li = lineInfo(l.ref);
+          if (li?.state === 'paid') paidRefs++; else if (li?.state === 'partial') partRefs++; else if (li?.state === 'missing') missingRefs++;
+        }
+      }
+      const arExportSheets = (): SheetSpec[] => [{
+        sheetName: 'Accounts Receivable',
+        title: 'Accounts Receivable',
+        subtitle: `Generated ${new Date().toLocaleDateString()} | ${arRows.length} receipts`,
+        columns: [
+          { header: 'Company', key: 'company' },
+          { header: 'Currency', key: 'currency' },
+          { header: 'Total Amount Received', key: 'totalReceived', format: 'number' },
+          { header: 'Total Amount Applied', key: 'totalApplied', format: 'number' },
+          { header: 'Invoices', key: 'invoicesX' },
+          { header: 'IN CAD', key: 'inCadX' },
+          { header: 'Amount applied', key: 'amountAppliedX' },
+          { header: 'Customer & Notes', key: 'customerX' },
+          { header: 'Date', key: 'date' },
+          { header: 'CI', key: 'ciX' },
+        ],
+        rows: arRows.map(r => ({
+          ...r,
+          invoicesX: r.lines.map(l => l.ref || '—').join('\n'),
+          inCadX: r.lines.map(l => l.inCad || '').join('\n'),
+          amountAppliedX: r.lines.map(l => (typeof l.amountApplied === 'number' ? fmtN(l.amountApplied, 2) : '')).join('\n'),
+          customerX: [r.customer, ...(r.notes || [])].filter(Boolean).join('\n'),
+          ciX: [r.ci, ...(r.ciNotes || [])].filter(Boolean).join('\n'),
+        })) as any[],
+      }];
+      const openArSync = () => {
+        const preset = receivableSyncPresets[0] || DEFAULT_RECEIVABLE_IMPORT_CONFIG;
+        setOrderSyncConfig(preset);
+        setOrderSyncUrl(`https://docs.google.com/spreadsheets/d/${preset.sheetId}/`);
+        setOrderSyncEditingTabIdx(null);
+        setOrderSyncTabHeaders(null);
+        setOrderSyncTabSample([]);
+        setSyncMode('receivables');
+      };
+      const markAllPaid = () => {
+        const list = invoicesToMarkPaid(invoices, accountsReceivable);
+        if (!list.length) { setSuccessBox('Every invoice the receipts fully pay is already marked Paid.'); return; }
+        if (!window.confirm(`Mark ${list.length} invoice${list.length === 1 ? '' : 's'} Paid? These are the invoices the receipts fully pay (within $1 or 0.5%) that aren't marked Paid yet.`)) return;
+        const n = markInvoicesPaid(list);
+        setSuccessBox(`${n} invoice${n === 1 ? '' : 's'} marked Paid.`);
+      };
+      const deleteReceipt = (r: AccountReceivable) => {
+        if (!window.confirm(`Delete receipt ${receiptCiCode(r.ci) || r.ci || r.company} (${r.currency} ${money(r.totalReceived)}, ${r.customer})? Invoices already marked Paid stay Paid.`)) return;
+        recordUserDeletes(COLLECTIONS.accountsReceivable, [r.id]);
+        setAccountsReceivable(prev => prev.filter(x => x.id !== r.id));
+      };
+      const lineCls = 'h-5 leading-5 whitespace-nowrap';
+      return (
+        <div className="space-y-0">
+          <PageBanner
+            icon={<DollarSign size={18} />}
+            title="Accounts Receivable"
+            count={arRows.length}
+            exportSheets={arExportSheets}
+            exportFileName="Accounts Receivable"
+          >
+            <BannerButton icon={<FileText size={12} />} onClick={openArSync} title="Import a Receipt of Funds workbook (Google Sheets) and review it before saving">{isSyncingReceivableSheet ? 'Syncing…' : 'Sync Receivables'}</BannerButton>
+            <BannerButton icon={<CheckCircle2 size={12} />} onClick={markAllPaid} title="Mark every invoice the receipts fully pay as Paid">Mark Paid Invoices</BannerButton>
+          </PageBanner>
+          <PageToolbar
+            search={{ value: searchTerm, onChange: setSearchTerm, placeholder: 'Search by company, customer, invoice, CI or note…' }}
+            toolbarRight={<>
+              <select
+                value={arFilter}
+                onChange={(e) => { setArFilter(e.target.value as 'all' | 'unmatched' | 'unapplied'); setArVisibleCount(200); }}
+                className="bg-white border border-[#141414] px-3 py-2 text-[10px] font-bold uppercase outline-none"
+                title="Filter the receipts"
+              >
+                <option value="all">All receipts</option>
+                <option value="unmatched">Invoice not in Invoices table</option>
+                <option value="unapplied">Received ≠ applied</option>
+              </select>
+              <ColumnsMenu layout={arCols} labels={AR_LABELS} />
+            </>}
+          />
+          <div className="px-6 py-4 space-y-3">
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-1 text-[11px]">
+              <span><span className="opacity-50 uppercase text-[10px] font-bold mr-1">Received</span>{[...byCurrency.entries()].map(([c, v]) => `${c} ${money(v)}`).join(' · ') || '—'}</span>
+              <span className="text-emerald-700"><b>{paidRefs}</b> invoice line{paidRefs === 1 ? '' : 's'} paid</span>
+              {partRefs > 0 && <span className="text-amber-700"><b>{partRefs}</b> part paid</span>}
+              {missingRefs > 0 && <span className="text-red-700"><b>{missingRefs}</b> not in the Invoices table</span>}
+            </div>
+            <div className="bg-white border border-[#141414] shadow-[4px_4px_0px_0px_rgba(20,20,20,1)] overflow-auto max-h-[calc(100vh-15rem)]">
+              <table className="std-table w-full text-left border-collapse">
+                <thead className="sticky top-0 z-20">
+                  <tr className="bg-[#141414] text-[#E4E3E0] text-[10px] uppercase tracking-widest">
+                    {arCols.shown.map(k => (
+                      <React.Fragment key={k}>
+                        {sortable.has(k) ? (
+                          <SortableHeader label={AR_LABELS[k]} sortKey={k} currentSort={sortConfig} onSort={handleSort}
+                            thProps={{
+                              draggable: true,
+                              title: 'Click to sort · drag to move',
+                              onDragStart: (e) => { e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData(AR_COL_DRAG, k); } catch { /* ignore */ } },
+                              onDragOver: (e) => { if (!e.dataTransfer.types.includes(AR_COL_DRAG)) return; e.preventDefault(); },
+                              onDrop: (e) => { e.preventDefault(); const from = e.dataTransfer.getData(AR_COL_DRAG); if (from && from !== k) arCols.place(from, k); },
+                            }} />
+                        ) : (
+                          <th
+                            className="p-3 whitespace-nowrap cursor-move"
+                            draggable
+                            title="Drag to move"
+                            onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData(AR_COL_DRAG, k); } catch { /* ignore */ } }}
+                            onDragOver={(e) => { if (!e.dataTransfer.types.includes(AR_COL_DRAG)) return; e.preventDefault(); }}
+                            onDrop={(e) => { e.preventDefault(); const from = e.dataTransfer.getData(AR_COL_DRAG); if (from && from !== k) arCols.place(from, k); }}
+                          >{AR_LABELS[k]}</th>
+                        )}
+                      </React.Fragment>
+                    ))}
+                    <th className="p-3">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#141414]/10">
+                  {visibleAr.length === 0 && (
+                    <tr><td colSpan={arCols.shown.length + 1} className="p-8 text-center text-xs opacity-50">
+                      {accountsReceivable.length === 0 ? 'No receipts yet — click Sync Receivables to import a Receipt of Funds workbook.' : 'No receipts match.'}
+                    </td></tr>
+                  )}
+                  {visibleAr.map(r => {
+                    const diff = typeof r.unapplied === 'number' ? r.unapplied : 0;
+                    const cells: Record<string, React.ReactNode> = {
+                      company: <td className="p-3 text-xs border-r border-[#141414]/10 align-top whitespace-nowrap">{r.company}</td>,
+                      currency: <td className="p-3 text-xs border-r border-[#141414]/10 align-top font-bold">{r.currency}</td>,
+                      totalReceived: <td className="p-3 text-xs border-r border-[#141414]/10 align-top font-mono text-right whitespace-nowrap">{money(r.totalReceived)}</td>,
+                      totalApplied: (
+                        <td className="p-3 text-xs border-r border-[#141414]/10 align-top font-mono text-right whitespace-nowrap">
+                          {money(r.totalApplied)}
+                          {Math.abs(diff) >= 0.005 && <div className="text-[9px] text-amber-700" title="The figure under Total Amount Applied on the receipt (received vs applied)">{money(diff)}</div>}
+                        </td>
+                      ),
+                      invoices: (
+                        <td className="p-3 text-xs border-r border-[#141414]/10 align-top">
+                          {r.lines.map((l, i) => {
+                            const li = lineInfo(l.ref);
+                            if (!li) return <div key={i} className={`${lineCls} italic opacity-60`}>{l.ref || '—'}</div>;
+                            const cls = li.state === 'paid' ? 'text-emerald-700' : li.state === 'partial' ? 'text-amber-700' : li.state === 'missing' ? 'text-red-700' : '';
+                            const tip = li.state === 'missing' ? 'Not in the Invoices table'
+                              : `${li.inv?.customer || ''} · ${li.inv?.date || ''} · invoice ${money(li.inv?.amount || 0)} · ${li.state === 'paid' ? 'paid' : li.state === 'partial' ? 'part paid' : 'nothing applied'} — click to open`;
+                            return (
+                              <div key={i} className={`${lineCls} font-mono font-bold ${cls}`} title={tip}>
+                                {li.inv ? (
+                                  <button type="button" onClick={() => setViewingInvoiceCard({ ...li.inv!, lineItems: li.inv!.lineItems || [] })} className="hover:underline">{l.ref}</button>
+                                ) : l.ref}
+                                {li.state === 'paid' && <span className="ml-1">✓</span>}
+                              </div>
+                            );
+                          })}
+                        </td>
+                      ),
+                      inCad: (
+                        <td className="p-3 text-xs border-r border-[#141414]/10 align-top">
+                          {r.lines.map((l, i) => <div key={i} className={lineCls}>{l.inCad || ' '}</div>)}
+                        </td>
+                      ),
+                      amountApplied: (
+                        <td className="p-3 text-xs border-r border-[#141414]/10 align-top font-mono text-right">
+                          {r.lines.map((l, i) => <div key={i} className={`${lineCls} ${(l.amountApplied || 0) < 0 ? 'text-red-700' : ''}`}>{typeof l.amountApplied === 'number' ? money(l.amountApplied) : ' '}</div>)}
+                        </td>
+                      ),
+                      customer: (
+                        <td className="p-3 text-xs border-r border-[#141414]/10 align-top">
+                          <div className="font-bold">{r.customer || '—'}</div>
+                          {(r.notes || []).map((n, i) => <div key={i} className="text-[10px] opacity-60">{n}</div>)}
+                        </td>
+                      ),
+                      date: <td className="p-3 text-xs border-r border-[#141414]/10 align-top whitespace-nowrap">{r.date || '—'}</td>,
+                      ci: (
+                        <td className="p-3 text-xs border-r border-[#141414]/10 align-top whitespace-nowrap">
+                          <div className="font-mono">{r.ci || '—'}</div>
+                          {(r.ciNotes || []).map((n, i) => <div key={i} className="text-[10px] opacity-60 font-mono">{n}</div>)}
+                        </td>
+                      ),
+                    };
+                    return (
+                      <tr key={r.id} className="hover:bg-[#F9F9F9]" style={{ contentVisibility: 'auto', containIntrinsicSize: '0 80px' } as React.CSSProperties}>
+                        {arCols.shown.map(k => <React.Fragment key={k}>{cells[k]}</React.Fragment>)}
+                        <td className="p-3 text-xs align-top">
+                          <button onClick={() => deleteReceipt(r)} className="p-1 hover:bg-red-500 hover:text-white transition-colors" title="Delete this receipt">
+                            <Trash2 size={14} />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+              {arRows.length > visibleAr.length && (
+                <div className="p-3 border-t border-[#141414]/10 flex items-center justify-center gap-3 text-[10px]">
+                  <span className="opacity-60">Showing {visibleAr.length} of {arRows.length}</span>
+                  <button onClick={() => setArVisibleCount(c => c + 200)} className="px-3 py-1.5 border border-[#141414] font-bold uppercase hover:bg-[#F5F5F5]">Show 200 more</button>
+                  <button onClick={() => setArVisibleCount(arRows.length)} className="px-3 py-1.5 border border-[#141414] font-bold uppercase hover:bg-[#F5F5F5]">Show all</button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     if (activePage === 'Invoices') {
       // Invoice table columns — order + visibility saved per user (same prefs
       // store as every DataTable). Actions is always last and always shown.
       const INVOICE_COLUMNS: Array<[string, string]> = [
         ['invoiceNumber', 'Invoice No.'], ['bolNumber', 'BOL No.'], ['date', 'Date'], ['customer', 'Customer'],
-        ['product', 'Product'], ['po', 'PO No.'], ['qty', 'Qty (MT)'], ['pricePerMt', 'Price/MT'],
+        ['product', 'Product'], ['po', 'PO No.'], ['qty', 'Qty (MT)'], ['pricePerMt', 'Price/MT'], ['status', 'Status'],
         ['dueDate', 'Due Date'], ['splitNo', 'Split No.'], ['lotCode', 'Lot Code'], ['reversals', 'Reversals'],
       ];
+      // Status dropdown (Sent / Paid / Outstanding / Cancelled); saved straight away.
+      const setInvoiceStatus = (id: string, status: string) => {
+        const cur = invoices.find(x => x.id === id);
+        if (!cur || cur.status === status) return;
+        const u = { ...cur, status };
+        setInvoices(prev => prev.map(x => x.id === id ? u : x));
+        saveNow(COLLECTIONS.invoices, [u]);
+      };
+      const invoiceStatusColor = (st: string) => {
+        switch ((st || '').toLowerCase()) {
+          case 'paid': return '#166534';
+          case 'outstanding': return '#92400e';
+          case 'sent': return '#1e40af';
+          case 'cancelled': return '#991b1b';
+          default: return 'inherit';
+        }
+      };
       const INV_COLS_KEY = 'invoices-table';
       const invAllKeys = INVOICE_COLUMNS.map(c => c[0]);
       const invSavedOrder = (columnOrderStore.get(INV_COLS_KEY) || []).filter(k => invAllKeys.includes(k));
@@ -17091,6 +17438,33 @@ export default function App() {
                         />
                       </td>
                           ),
+                          status: (() => {
+                            // Payments from the Accounts Receivable receipts, under the dropdown.
+                            const pay = invoicePayment(i, receivablePaymentIndex);
+                            const st = i.status || '';
+                            const known = (INVOICE_STATUS_OPTIONS as readonly string[]).includes(st);
+                            return (
+                      <td className="p-4 text-xs border-r border-[#141414]/10" onClick={(e) => e.stopPropagation()}>
+                        <select
+                          value={st}
+                          onChange={(e) => setInvoiceStatus(i.id, e.target.value)}
+                          className="bg-transparent font-bold uppercase text-[10px] focus:outline-none cursor-pointer"
+                          style={{ color: invoiceStatusColor(st) }}
+                        >
+                          {!known && <option value={st}>{st || '—'}</option>}
+                          {INVOICE_STATUS_OPTIONS.map(o => <option key={o} value={o}>{o}</option>)}
+                        </select>
+                        {pay && (
+                          <div
+                            className={`text-[9px] whitespace-nowrap ${pay.state === 'paid' ? 'text-emerald-700' : 'text-amber-700'}`}
+                            title={`Accounts Receivable:\n${pay.receipts.map(x => `${x.ci} · ${x.date} · ${x.currency} $${fmtN(x.amount, 2)} · ${x.customer}`).join('\n')}`}
+                          >
+                            {pay.state === 'paid' ? 'Paid' : 'Part paid'} ${fmtN(pay.applied, 2)} · {pay.receipts[0].ci}{pay.receipts.length > 1 ? ` +${pay.receipts.length - 1}` : ''}
+                          </div>
+                        )}
+                      </td>
+                            );
+                          })(),
                           dueDate: (
                       <td className="p-4 text-xs border-r border-[#141414]/10">
                         {calculatedDueDate || '—'}
@@ -25287,6 +25661,151 @@ export default function App() {
           </div>
         )}
 
+        {/* Accounts Receivable import — review before anything is saved */}
+        {receivableSyncPreview && (() => {
+          const p = receivableSyncPreview;
+          const incoming = [...p.newRecords, ...p.updatedRecords];
+          const incomingIds = new Set(incoming.map(r => r.id));
+          const merged = [...accountsReceivable.filter(r => !incomingIds.has(r.id)), ...incoming];
+          const toPay = invoicesToMarkPaid(invoices, merged);
+          const payIdx = buildReceivablePaymentIndex(merged);
+          const refs = [...new Set(incoming.flatMap(r => r.lines.filter(l => looksLikeInvoiceRef(l.ref)).map(l => invoiceRefKey(l.ref))))];
+          const notFound = refs.filter(k => !invoiceByNumberKey.has(k));
+          const money = (n: number, cur?: string) => `${cur ? `${cur} ` : ''}$${fmtN(n, 2)}`;
+          const newIds = new Set(p.newRecords.map(r => r.id));
+          return (
+            <div className="fixed inset-0 z-[500] flex items-center-safe justify-center p-6 bg-[#141414]/80 backdrop-blur-md overflow-y-auto">
+              <motion.div
+                initial={{ scale: 0.9, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                onClick={(e: React.MouseEvent) => e.stopPropagation()}
+                className="bg-white border border-[#141414] shadow-[24px_24px_0px_0px_rgba(20,20,20,1)] max-w-6xl w-full overflow-hidden my-8"
+              >
+                <div className="bg-[#141414] text-[#E4E3E0] p-4 flex justify-between items-center">
+                  <h3 className="text-xs font-bold uppercase tracking-widest flex items-center gap-2"><DollarSign size={14} /> Accounts Receivable Import Preview</h3>
+                  <button onClick={() => setReceivableSyncPreview(null)} className="hover:opacity-70"><X size={16} /></button>
+                </div>
+                <div className="p-6 space-y-5 max-h-[75vh] overflow-y-auto">
+                  <div className="grid grid-cols-4 gap-3">
+                    {([
+                      ['New receipts', p.newRecords.length],
+                      ['Updated', p.updatedRecords.length],
+                      ['Unchanged', p.unchanged],
+                      ['Tabs read', p.tabsRead.length],
+                    ] as Array<[string, number]>).map(([label, n]) => (
+                      <div key={label} className="border border-[#141414] p-3">
+                        <div className="text-[10px] uppercase font-bold opacity-50">{label}</div>
+                        <div className="text-2xl font-black">{n}</div>
+                      </div>
+                    ))}
+                  </div>
+                  {p.errors.length > 0 && (
+                    <div className="border border-red-300 bg-red-50 p-3 text-xs text-red-800 space-y-1">
+                      <div className="font-bold uppercase text-[10px]">Couldn't read {p.errors.length} tab{p.errors.length === 1 ? '' : 's'}</div>
+                      {p.errors.slice(0, 10).map((e, i) => <div key={i}>{e}</div>)}
+                    </div>
+                  )}
+                  {p.workbooks.length > 1 && (
+                    <div className="text-[10px] opacity-60">Workbooks read ({p.workbooks.length}): {p.workbooks.join(' · ')}</div>
+                  )}
+                  {p.tabsSkipped.length > 0 && (
+                    <div className="text-[10px] opacity-60">Skipped: {p.tabsSkipped.map(t => `${t.tab} (${t.reason})`).join(' · ')}</div>
+                  )}
+
+                  {/* Invoices these receipts pay */}
+                  <div className="border border-[#141414]">
+                    <div className="bg-[#F5F5F5] px-4 py-2 border-b border-[#141414] flex items-center justify-between gap-3 flex-wrap">
+                      <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
+                        <input type="checkbox" checked={receivableMarkPaid} onChange={(e) => setReceivableMarkPaid(e.target.checked)} className="accent-[#141414]" disabled={!toPay.length} />
+                        Mark {toPay.length} invoice{toPay.length === 1 ? '' : 's'} Paid — fully paid by the receipts (within $1 or 0.5%)
+                      </label>
+                      {notFound.length > 0 && (
+                        <span className="text-[10px] text-red-700" title={notFound.join(', ')}>{notFound.length} invoice number{notFound.length === 1 ? '' : 's'} on these receipts aren't in the Invoices table</span>
+                      )}
+                    </div>
+                    {toPay.length > 0 ? (
+                      <div className="max-h-56 overflow-y-auto">
+                        <table className="std-table w-full text-xs">
+                          <thead className="sticky top-0">
+                            <tr className="bg-[#141414] text-[#E4E3E0] text-[10px] uppercase">
+                              <th className="p-2 text-left">Invoice No.</th><th className="p-2 text-left">Customer</th><th className="p-2 text-left">Date</th>
+                              <th className="p-2 text-left">Status now</th><th className="p-2 text-right">Amount</th><th className="p-2 text-right">Applied</th><th className="p-2 text-left">Receipt</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {toPay.slice(0, 200).map(inv => {
+                              const pay = invoicePayment(inv, payIdx);
+                              return (
+                                <tr key={inv.id} className="border-t border-[#141414]/10">
+                                  <td className="p-2 font-mono font-bold">{inv.invoiceNumber}</td>
+                                  <td className="p-2">{inv.customer}</td>
+                                  <td className="p-2">{inv.date}</td>
+                                  <td className="p-2">{inv.status || '—'}</td>
+                                  <td className="p-2 text-right font-mono">{money(inv.amount || 0)}</td>
+                                  <td className="p-2 text-right font-mono">{pay ? money(pay.applied) : '—'}</td>
+                                  <td className="p-2 font-mono">{pay?.receipts.map(x => x.ci).join(', ')}</td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                        {toPay.length > 200 && <div className="p-2 text-[10px] opacity-60">…and {toPay.length - 200} more.</div>}
+                      </div>
+                    ) : (
+                      <div className="p-3 text-xs opacity-60">No invoices to mark Paid — every invoice these receipts fully pay is already Paid (or isn't in the Invoices table).</div>
+                    )}
+                  </div>
+
+                  {/* Receipts */}
+                  <div className="border border-[#141414]">
+                    <div className="bg-[#F5F5F5] px-4 py-2 border-b border-[#141414] text-[10px] uppercase font-bold">Receipts to save ({incoming.length})</div>
+                    {incoming.length > 0 ? (
+                      <div className="max-h-80 overflow-y-auto">
+                        <table className="std-table w-full text-xs">
+                          <thead className="sticky top-0">
+                            <tr className="bg-[#141414] text-[#E4E3E0] text-[10px] uppercase">
+                              <th className="p-2 text-left"></th><th className="p-2 text-left">Company</th><th className="p-2 text-left">Currency</th>
+                              <th className="p-2 text-right">Received</th><th className="p-2 text-left">Invoices</th><th className="p-2 text-left">Customer</th>
+                              <th className="p-2 text-left">Date</th><th className="p-2 text-left">CI</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {incoming.slice(0, 300).map(r => (
+                              <tr key={r.id} className="border-t border-[#141414]/10 align-top">
+                                <td className="p-2"><span className={`px-1.5 py-0.5 text-[9px] font-bold uppercase ${newIds.has(r.id) ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-800'}`}>{newIds.has(r.id) ? 'New' : 'Updated'}</span></td>
+                                <td className="p-2">{r.company}</td>
+                                <td className="p-2">{r.currency}</td>
+                                <td className="p-2 text-right font-mono">{money(r.totalReceived)}</td>
+                                <td className="p-2 font-mono text-[10px]">{r.lines.filter(l => looksLikeInvoiceRef(l.ref)).map(l => l.ref).join(', ') || '—'}</td>
+                                <td className="p-2">{r.customer}</td>
+                                <td className="p-2 whitespace-nowrap">{r.date}</td>
+                                <td className="p-2 font-mono whitespace-nowrap">{receiptCiCode(r.ci) || r.ci}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                        {incoming.length > 300 && <div className="p-2 text-[10px] opacity-60">…and {incoming.length - 300} more.</div>}
+                      </div>
+                    ) : (
+                      <div className="p-3 text-xs opacity-60">Nothing new — every receipt read is already saved as it is.</div>
+                    )}
+                  </div>
+                </div>
+                <div className="bg-[#F5F5F5] border-t border-[#141414] px-6 py-4 flex items-center justify-end gap-2">
+                  <button onClick={() => setReceivableSyncPreview(null)} className="px-4 py-2 border border-[#141414] text-[11px] font-bold uppercase hover:bg-white">Cancel</button>
+                  <button
+                    onClick={() => applyReceivableSync(p, receivableMarkPaid ? toPay : [])}
+                    disabled={!incoming.length && !(receivableMarkPaid && toPay.length)}
+                    className="px-4 py-2 bg-[#141414] text-[#E4E3E0] text-[11px] font-bold uppercase hover:opacity-80 disabled:opacity-40"
+                  >
+                    Apply{incoming.length ? ` · save ${incoming.length} receipt${incoming.length === 1 ? '' : 's'}` : ''}{receivableMarkPaid && toPay.length ? ` · ${toPay.length} Paid` : ''}
+                  </button>
+                </div>
+              </motion.div>
+            </div>
+          );
+        })()}
+
         {/* Orders Sheet Sync — Configuration modal */}
         {isConfiguringOrderSync && (() => {
           const cfg = orderSyncConfig;
@@ -25326,7 +25845,9 @@ export default function App() {
             setOrderSyncTabSample([]);
             try {
               const id = extractSheetId(orderSyncUrl) || cfg.sheetId;
-              const preview = await fetchTabPreview(id, tab.tabName, tab.headerRow);
+              const preview = syncMode === 'receivables'
+                ? await fetchReceivablesPreview(id, tab.tabName, tab.headerRow)
+                : await fetchTabPreview(id, tab.tabName, tab.headerRow);
               setOrderSyncTabHeaders(preview.headers);
               setOrderSyncTabSample(preview.sampleRows);
             } catch (err) {
@@ -25339,7 +25860,7 @@ export default function App() {
             if (orderSyncEditingTabIdx === null || !orderSyncTabHeaders) return;
             // fetchTabPreview already resolved the real header row (e.g. row 2 under
             // a title/blank row 1), so detect from it directly.
-            updateTabColumns(orderSyncEditingTabIdx, syncMode === 'contracts' ? autoDetectContractColumns(orderSyncTabHeaders) : autoDetectColumns(orderSyncTabHeaders));
+            updateTabColumns(orderSyncEditingTabIdx, syncMode === 'contracts' ? autoDetectContractColumns(orderSyncTabHeaders) : syncMode === 'receivables' ? autoDetectReceivableColumns(orderSyncTabHeaders) : autoDetectColumns(orderSyncTabHeaders));
           };
           // Preset storage is per-mode: orders → 'orderImportPresets',
           // invoices → 'invoiceImportPresets', shipments → 'shipmentImportPresets'.
@@ -25349,6 +25870,7 @@ export default function App() {
             : syncMode === 'transfers' ? 'transferImportPresets'
             : syncMode === 'lotCodes' ? 'lotCodeImportPresets'
             : syncMode === 'contracts' ? 'contractImportPresets'
+            : syncMode === 'receivables' ? 'receivableImportPresets'
             : 'orderImportPresets';
           const modePresets =
             syncMode === 'invoices' ? invoiceSyncPresets
@@ -25356,6 +25878,7 @@ export default function App() {
             : syncMode === 'transfers' ? transferSyncPresets
             : syncMode === 'lotCodes' ? lotCodeSyncPresets
             : syncMode === 'contracts' ? contractSyncPresets
+            : syncMode === 'receivables' ? receivableSyncPresets
             : orderSyncPresets;
           const setModePresets =
             syncMode === 'invoices' ? setInvoiceSyncPresets
@@ -25363,6 +25886,7 @@ export default function App() {
             : syncMode === 'transfers' ? setTransferSyncPresets
             : syncMode === 'lotCodes' ? setLotCodeSyncPresets
             : syncMode === 'contracts' ? setContractSyncPresets
+            : syncMode === 'receivables' ? setReceivableSyncPresets
             : setOrderSyncPresets;
           const modeDefaultConfig =
             syncMode === 'invoices' ? DEFAULT_INVOICE_IMPORT_CONFIG
@@ -25370,6 +25894,7 @@ export default function App() {
             : syncMode === 'transfers' ? DEFAULT_TRANSFER_IMPORT_CONFIG
             : syncMode === 'lotCodes' ? DEFAULT_LOTCODE_IMPORT_CONFIG
             : syncMode === 'contracts' ? DEFAULT_CONTRACT_IMPORT_CONFIG
+            : syncMode === 'receivables' ? DEFAULT_RECEIVABLE_IMPORT_CONFIG
             : DEFAULT_ORDER_IMPORT_CONFIG;
           const modeDefaultName =
             syncMode === 'invoices' ? 'Sucro Invoices Default'
@@ -25377,12 +25902,14 @@ export default function App() {
             : syncMode === 'transfers' ? 'Transfers Template'
             : syncMode === 'lotCodes' ? 'Lot Codes Template'
             : syncMode === 'contracts' ? 'ITAS Contract List'
+            : syncMode === 'receivables' ? 'Receipt of Funds'
             : 'Sucro Default';
           // Column-mapping field list is mode-specific: transfers map From/To
           // and a Transfer Number; lot codes map the lab testing-log columns.
           const modeFields = syncMode === 'transfers' ? TRANSFER_FIELDS
             : syncMode === 'lotCodes' ? LOTCODE_FIELDS
             : syncMode === 'contracts' ? CONTRACT_FIELDS
+            : syncMode === 'receivables' ? RECEIVABLE_FIELDS
             : ORDER_FIELDS;
           const savePreset = () => {
             const name = window.prompt('Preset name:', cfg.name || (syncMode === 'invoices' ? 'My Invoice Sheet' : 'My Order Sheet'));
@@ -25476,6 +26003,23 @@ export default function App() {
               } finally {
                 setIsSyncingContractSheet(false);
               }
+            } else if (syncMode === 'receivables') {
+              setIsSyncingReceivableSheet(true);
+              try {
+                setReceivableSyncProgress('');
+                const preview = await syncReceivablesFromConfig(toRun, {
+                  existing: accountsReceivable, who: user?.displayName || user?.email || undefined,
+                  onProgress: (done, total) => setReceivableSyncProgress(total ? `Reading ${done}/${total} tabs…` : ''),
+                });
+                setReceivableMarkPaid(true);
+                setReceivableSyncPreview(preview);
+                setSyncMode(null);
+              } catch (err) {
+                setOrderSyncError(err instanceof Error ? err.message : String(err));
+              } finally {
+                setIsSyncingReceivableSheet(false);
+                setReceivableSyncProgress('');
+              }
             } else if (syncMode === 'lotCodes') {
               setIsSyncingLotCodeSheet(true);
               try {
@@ -25512,7 +26056,7 @@ export default function App() {
                 onClick={(e) => e.stopPropagation()}
               >
                 <div className="bg-[#141414] text-[#E4E3E0] px-6 py-4 flex justify-between items-center sticky top-0 z-10">
-                  <h3 className="text-xs font-bold uppercase tracking-widest flex items-center gap-2"><FileText size={14} /> Configure {syncMode === 'invoices' ? 'Invoice' : syncMode === 'shipments' ? 'Shipment' : syncMode === 'transfers' ? 'Transfer' : syncMode === 'lotCodes' ? 'Lot Code' : syncMode === 'contracts' ? 'Contract' : 'Order'} Sheet Sync</h3>
+                  <h3 className="text-xs font-bold uppercase tracking-widest flex items-center gap-2"><FileText size={14} /> Configure {syncMode === 'invoices' ? 'Invoice' : syncMode === 'shipments' ? 'Shipment' : syncMode === 'transfers' ? 'Transfer' : syncMode === 'lotCodes' ? 'Lot Code' : syncMode === 'contracts' ? 'Contract' : syncMode === 'receivables' ? 'Accounts Receivable' : 'Order'} Sheet Sync</h3>
                   <button onClick={() => setSyncMode(null)} className="hover:opacity-70"><X size={16} /></button>
                 </div>
 
@@ -25559,6 +26103,29 @@ export default function App() {
                   </div>
 
 
+                  {syncMode === 'receivables' && (
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase font-bold opacity-50">Google Drive Folder URL (optional)</label>
+                      <input
+                        type="text"
+                        value={cfg.folderUrl || ''}
+                        onChange={(e) => updateCfg({ folderUrl: e.target.value || undefined })}
+                        placeholder="https://drive.google.com/drive/folders/…"
+                        className="w-full bg-[#F5F5F5] border border-[#141414] p-3 text-sm font-mono outline-none focus:bg-white"
+                      />
+                      <div className="text-[10px] opacity-60">
+                        {extractFolderId(cfg.folderUrl || '')
+                          ? <>Imports <b>every Google Sheet in this folder</b> (all the monthly Receipt of Funds workbooks), every tab — the Sheets URL above is then ignored. The folder must be shared with the app's service account (Viewer), and the Google Drive API enabled for it.</>
+                          : 'Leave blank to import only the workbook above. Paste a folder link to import every Receipt of Funds workbook in it.'}
+                      </div>
+                    </div>
+                  )}
+                  {syncMode === 'receivables' && (
+                    <label className="flex items-start gap-2 text-xs cursor-pointer">
+                      <input type="checkbox" checked={!!cfg.allTabs} onChange={(e) => updateCfg({ allTabs: e.target.checked })} className="mt-0.5 accent-[#141414]" />
+                      <span><b>Import every tab in the workbook</b> (one tab per day). The first tab below is then only the column mapping; each tab's own Company header row is found automatically, and tabs without one are skipped. Re-importing updates receipts by their CI number, so nothing is duplicated.</span>
+                    </label>
+                  )}
                   {/* Tabs list */}
                   <div className="space-y-2">
                     <div className="flex items-center justify-between">
@@ -25580,7 +26147,7 @@ export default function App() {
                               placeholder="Tab name (e.g. LIQ)"
                               className="flex-1 bg-white border border-[#141414] px-3 py-2 text-sm font-mono outline-none"
                             />
-                            {syncMode !== 'contracts' && (<>
+                            {syncMode !== 'contracts' && syncMode !== 'receivables' && (<>
                             <select
                               value={tab.expectedFormat || ''}
                               onChange={(e) => updateTab(idx, { expectedFormat: e.target.value || undefined })}
@@ -25642,6 +26209,17 @@ export default function App() {
                               <div className="flex items-center gap-2 flex-wrap">
                                 <div className="flex items-center gap-1.5">
                                   <label className="text-[10px] uppercase font-bold opacity-60">Headers on Row</label>
+                                  {syncMode === 'receivables' ? (
+                                  <select
+                                    value={tab.headerRow ? String(tab.headerRow) : ''}
+                                    onChange={(e) => { const hr = parseInt(e.target.value, 10) || undefined; updateTab(idx, { headerRow: hr }); setOrderSyncTabHeaders(null); setOrderSyncTabSample([]); }}
+                                    className="bg-white border border-[#141414] px-2 py-2 text-xs outline-none"
+                                    title="Which row holds the column titles. Auto finds the row that starts with Company."
+                                  >
+                                    <option value="">Auto (Company row)</option>
+                                    {Array.from({ length: 30 }, (_, n) => <option key={n + 1} value={String(n + 1)}>{n + 1}</option>)}
+                                  </select>
+                                  ) : (
                                   <select
                                     value={String(tab.headerRow || 1)}
                                     onChange={(e) => { const hr = parseInt(e.target.value, 10) || 1; updateTab(idx, { headerRow: hr }); setOrderSyncTabHeaders(null); setOrderSyncTabSample([]); }}
@@ -25652,12 +26230,13 @@ export default function App() {
                                     <option value="2">2</option>
                                     <option value="3">3</option>
                                   </select>
+                                  )}
                                 </div>
                                 <button onClick={fetchHeaders} disabled={orderSyncFetchingHeaders || !idFromUrl} className="px-3 py-2 bg-[#141414] text-[#E4E3E0] text-[10px] font-bold uppercase hover:opacity-80 disabled:opacity-50">{orderSyncFetchingHeaders ? 'Fetching…' : 'Fetch Headers'}</button>
                                 {orderSyncTabHeaders && (
                                   <button onClick={autoMap} className="px-3 py-2 border border-[#141414] text-[10px] font-bold uppercase hover:bg-[#F5F5F5]">Auto-detect Columns</button>
                                 )}
-                                <span className="text-[10px] opacity-60">Fetches the header row (row {tab.headerRow || 1}) + sample rows so you can map columns.</span>
+                                <span className="text-[10px] opacity-60">Fetches the header row ({syncMode === 'receivables' && !tab.headerRow ? 'the Company row' : `row ${tab.headerRow || 1}`}) + sample rows so you can map columns.</span>
                               </div>
                               {orderSyncTabHeaders && (
                                 <>
@@ -25688,7 +26267,7 @@ export default function App() {
                                       </div>
                                     ))}
                                   </div>
-                                  {syncMode !== 'contracts' && (<>
+                                  {syncMode !== 'contracts' && syncMode !== 'receivables' && (<>
                                   <div className="space-y-1">
                                     <label className="text-[10px] uppercase font-bold opacity-60">Product fallback (used when the product cell is blank)</label>
                                     <input
@@ -25724,7 +26303,7 @@ export default function App() {
                   <button onClick={savePreset} className="px-4 py-2 border border-[#141414] text-[11px] font-bold uppercase hover:bg-white">Save Preset</button>
                   <div className="flex gap-2">
                     <button onClick={() => setSyncMode(null)} className="px-4 py-2 border border-[#141414] text-[11px] font-bold uppercase hover:bg-white">Cancel</button>
-                    <button onClick={runPreview} disabled={isSyncingOrdersSheet || isSyncingInvoiceSheet || isSyncingTransferSheet || isSyncingLotCodeSheet || isSyncingContractSheet || cfg.tabs.length === 0 || !idFromUrl} className="px-4 py-2 bg-[#141414] text-[#E4E3E0] text-[11px] font-bold uppercase hover:opacity-80 disabled:opacity-40 flex items-center gap-2">{(isSyncingOrdersSheet || isSyncingInvoiceSheet || isSyncingTransferSheet || isSyncingLotCodeSheet || isSyncingContractSheet) ? 'Fetching…' : 'Preview Import →'}</button>
+                    <button onClick={runPreview} disabled={isSyncingOrdersSheet || isSyncingInvoiceSheet || isSyncingTransferSheet || isSyncingLotCodeSheet || isSyncingContractSheet || isSyncingReceivableSheet || cfg.tabs.length === 0 || !idFromUrl} className="px-4 py-2 bg-[#141414] text-[#E4E3E0] text-[11px] font-bold uppercase hover:opacity-80 disabled:opacity-40 flex items-center gap-2">{(isSyncingOrdersSheet || isSyncingInvoiceSheet || isSyncingTransferSheet || isSyncingLotCodeSheet || isSyncingContractSheet || isSyncingReceivableSheet) ? (receivableSyncProgress || 'Fetching…') : 'Preview Import →'}</button>
                   </div>
                 </div>
               </motion.div>

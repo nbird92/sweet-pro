@@ -596,6 +596,8 @@ export const COLLECTIONS = {
   contracts: 'contracts',
   // Over-arching customer agreements that contracts are booked under.
   agreements: 'agreements',
+  // Payments received (Accounts Receivable page, from the Receipt of Funds workbooks).
+  accountsReceivable: 'accountsReceivable',
   carriers: 'carriers',
   shipments: 'shipments',
   locations: 'locations',
@@ -826,6 +828,7 @@ export async function saveAccessList(emails: string[], updatedBy: string): Promi
 // site data / the other app URL showed "no saved import preset".
 export type ImportSettings = {
   orders?: unknown[]; invoices?: unknown[]; shipments?: unknown[]; transfers?: unknown[]; lotCodes?: unknown[]; contracts?: unknown[];
+  receivables?: unknown[];
   hamiltonBayMap?: Record<string, string>;
   hamiltonSource?: { sheetId: string; tab: string };
 };

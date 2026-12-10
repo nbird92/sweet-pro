@@ -739,6 +739,49 @@ export interface Invoice {
   currency?: string;        // 'CAD' | 'USD' — blank = contract / order / customer default
 }
 
+/** One line of a receipt: an invoice it pays (Invoices column), else a fee /
+ *  interest / "On account" line, with its IN CAD and Amount applied cells. */
+export interface ReceivableLine {
+  /** Invoices cell as written (SI2516042, CI2501713, "Bank Fees / Price Difference", …). */
+  ref: string;
+  /** IN CAD cell as written (an amount, or a note such as "On account" / a reference). */
+  inCad?: string;
+  /** Amount applied to this line, in the receipt currency. */
+  amountApplied?: number;
+}
+
+/** A payment received (Accounts Receivable page), imported from the "Receipt of
+ *  Funds" workbooks: one block of rows per payment. Keyed by its CI number, so a
+ *  re-import updates rather than duplicates. */
+export interface AccountReceivable {
+  id: string;
+  company: string;
+  currency: string;
+  totalReceived: number;
+  totalApplied: number;
+  /** The figure under Total Amount Applied on the receipt's second row (the
+   *  difference between received and applied), when not zero. */
+  unapplied?: number;
+  lines: ReceivableLine[];
+  /** First Customer & Notes line (the customer as the bank shows it). */
+  customer: string;
+  /** Further Customer & Notes lines ("Funds received in M & T - 6223", "NO REF"). */
+  notes?: string[];
+  /** ISO date (Date column). */
+  date: string;
+  /** CI cell as written ("VM - CI2504904"). */
+  ci: string;
+  /** Further CI-column lines ("Match - CI2500892"). */
+  ciNotes?: string[];
+  /** The tab's batch number (2753). */
+  batch?: string;
+  sourceSheetId?: string;
+  sourceTab?: string;
+  importedAt?: string;
+  importedBy?: string;
+  updatedAt?: string;
+}
+
 // A demurrage / wait-time / accessorial invoice issued BY a freight carrier TO Sucro
 // (e.g. Tandet, Denali) for detention, layover, cancellation or delay charges on a
 // shipment — NOT a sugar purchase order. Matched to the underlying order/customer by

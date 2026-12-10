@@ -25,14 +25,50 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   const sheetId = String(req.query.sheetId || '').trim();
   const tab = String(req.query.tab || '').trim();
-  if (!sheetId || !tab) return res.status(400).json({ error: 'sheetId and tab are required.' });
+  // list=1: return the workbook's tab names instead of a tab's values.
+  const list = String(req.query.list || '') === '1';
+  // folder=<id>: return the Google Sheets in a Drive folder (Accounts Receivable
+  // imports every monthly Receipt of Funds workbook in it).
+  const folder = String(req.query.folder || '').trim();
+  if (!folder && (!sheetId || (!tab && !list))) return res.status(400).json({ error: 'sheetId and tab are required.' });
 
   try {
     const jwt = new JWT({
       email: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
       key: process.env.GOOGLE_PRIVATE_KEY?.replace(/\\n/g, '\n'),
-      scopes: ['https://www.googleapis.com/auth/spreadsheets.readonly'],
+      scopes: folder
+        ? ['https://www.googleapis.com/auth/drive.readonly']
+        : ['https://www.googleapis.com/auth/spreadsheets.readonly'],
     });
+    if (folder) {
+      const files: Array<{ id: string; name: string; modifiedTime?: string }> = [];
+      let pageToken = '';
+      do {
+        const params = new URLSearchParams({
+          q: `'${folder.replace(/'/g, "\\'")}' in parents and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false`,
+          fields: 'nextPageToken,files(id,name,modifiedTime)',
+          pageSize: '200',
+          orderBy: 'name',
+          supportsAllDrives: 'true',
+          includeItemsFromAllDrives: 'true',
+        });
+        if (pageToken) params.set('pageToken', pageToken);
+        const r: any = await jwt.request({ url: `https://www.googleapis.com/drive/v3/files?${params.toString()}` });
+        files.push(...((r.data && r.data.files) || []));
+        pageToken = (r.data && r.data.nextPageToken) || '';
+      } while (pageToken);
+      return res.status(200).json({ files, serviceAccount: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL || '' });
+    }
+    if (list) {
+      const meta: any = await jwt.request({
+        url: `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?fields=sheets.properties(title,hidden)`,
+      });
+      const tabs = ((meta.data && meta.data.sheets) || [])
+        .filter((s: any) => !s?.properties?.hidden)
+        .map((s: any) => String(s?.properties?.title || ''))
+        .filter(Boolean);
+      return res.status(200).json({ tabs });
+    }
     // Range = the whole tab. UNFORMATTED so dates/numbers come through as values.
     const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}`
       + `/values/${encodeURIComponent(tab)}?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING`;
@@ -54,6 +90,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(200).send(lines.join('\n'));
   } catch (e: any) {
     const msg = String(e?.response?.data?.error?.message || e?.message || e);
+    if (folder && /has not been used|is disabled|service[_\s-]*disabled|accessnotconfigured|drive\.googleapis\.com/i.test(msg)) {
+      return res.status(403).json({ error: `The Google Drive API is not enabled for the service account's Google Cloud project. Enable it (APIs & Services → Library → "Google Drive API"), wait a couple of minutes, then retry. (${msg})` });
+    }
+    if (folder && /not found|permission|forbidden|not have access/i.test(msg)) {
+      return res.status(403).json({ error: `The service account can't open this Drive folder. Share the folder with ${process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL || 'the service account (GOOGLE_SERVICE_ACCOUNT_EMAIL)'} as a Viewer. (${msg})` });
+    }
     // The Google Sheets API isn't enabled in the service account's GCP project.
     if (/has not been used|is disabled|service[_\s-]*disabled|accessnotconfigured|sheets\.googleapis\.com/i.test(msg)) {
       return res.status(403).json({ error: `The Google Sheets API is not enabled for the service account's Google Cloud project. Enable it (APIs & Services → Library → "Google Sheets API"), wait a couple of minutes, then retry. (${msg})` });
